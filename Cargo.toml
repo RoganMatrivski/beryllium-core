@@ -1,0 +1,12 @@
+[package]
+name = "beryllium-core"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eyre = "0.6.14"
+futures-executor = "0.3.34"
+futures-util = "0.3.34"
+rc-zip-sync = "4.4.2"
+ureq = { version = "3.4", default-features = false, features = ["rustls"] }
+opendal = { version = "0.58.2", default-features = false, features = ["services-b2"] }
