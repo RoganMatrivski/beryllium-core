@@ -74,18 +74,15 @@ impl UreqTransport {
             .version(parts.version);
 
         if let Some(range) = parts.headers.get("range") {
-            eprintln!(
-                "READ: {:?}",
-                range
-                    .to_str()
-                    .map(|x| {
-                        let split = x[6..].split("-").collect::<Vec<_>>();
-                        let start = split[0].parse::<u64>().unwrap_or(0);
-                        let end = split[1].parse::<u64>().unwrap_or(0);
-                        end - start
-                    })
-                    .unwrap_or(0)
-            );
+            if let Ok(s) = range.to_str() {
+                if let Some(rest) = s.strip_prefix("bytes=") {
+                    if let Some((start, end)) = rest.split_once('-') {
+                        if let (Ok(start), Ok(end)) = (start.parse::<u64>(), end.parse::<u64>()) {
+                            eprintln!("READ: {}", end.saturating_sub(start));
+                        }
+                    }
+                }
+            }
         }
 
         for (k, v) in parts.headers.iter() {
