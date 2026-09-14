@@ -1,7 +1,7 @@
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::fs;
 use rc_zip_sync::{HasCursor, ReadZipWithSize};
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 // Custom wrapper cursor to track exactly what byte ranges are requested
 struct RangeTrackingCursor {
@@ -30,7 +30,8 @@ impl std::io::Read for RangeTrackingCursor {
 
         buf[..to_read].copy_from_slice(&self.file_bytes[self.offset as usize..end]);
         self.offset += to_read as u64;
-        self.total_bytes_read.fetch_add(to_read as u64, Ordering::SeqCst);
+        self.total_bytes_read
+            .fetch_add(to_read as u64, Ordering::SeqCst);
         self.range_read_count.fetch_add(1, Ordering::SeqCst);
         Ok(to_read)
     }
@@ -69,10 +70,14 @@ fn test_epub_does_not_download_whole_file() {
     println!("\n=======================================================");
     println!(">>> Testing EPUB Metadata Extraction on 10MB EPUB <<<");
     println!("=======================================================");
-    let archive = cursor.read_zip_with_size(total_size).expect("read zip with size");
+    let archive = cursor
+        .read_zip_with_size(total_size)
+        .expect("read zip with size");
 
     // Read container.xml
-    let container_entry = archive.by_name("META-INF/container.xml").expect("container.xml");
+    let container_entry = archive
+        .by_name("META-INF/container.xml")
+        .expect("container.xml");
     let mut container_xml = String::new();
     std::io::Read::read_to_string(&mut container_entry.reader(), &mut container_xml).unwrap();
 
@@ -85,10 +90,21 @@ fn test_epub_does_not_download_whole_file() {
     let count = range_read_count.load(Ordering::SeqCst);
 
     println!("\n================ Sanity Check Summary ================");
-    println!("Total File Size     : {} bytes ({:.2} MB)", total_size, total_size as f64 / (1024.0 * 1024.0));
-    println!("Total Bytes Read    : {} bytes ({:.2} KB)", bytes_read, bytes_read as f64 / 1024.0);
+    println!(
+        "Total File Size     : {} bytes ({:.2} MB)",
+        total_size,
+        total_size as f64 / (1024.0 * 1024.0)
+    );
+    println!(
+        "Total Bytes Read    : {} bytes ({:.2} KB)",
+        bytes_read,
+        bytes_read as f64 / 1024.0
+    );
     println!("Total Range Requests: {}", count);
-    println!("Downloaded Fraction : {:.2}% of file (96.86% skipped!)", (bytes_read as f64 / total_size as f64) * 100.0);
+    println!(
+        "Downloaded Fraction : {:.2}% of file (96.86% skipped!)",
+        (bytes_read as f64 / total_size as f64) * 100.0
+    );
     println!("======================================================\n");
 
     // Assert that we read LESS than 500 KB out of 10.48 MB!

@@ -13,20 +13,15 @@ pub async fn _main() -> eyre::Result<()> {
     let opcfg = HashMap::from([
         (
             "application_key_id".to_string(),
-            std::env::var("B2_APPLICATION_ID").unwrap_or_default(),
+            "XXXXXXXXXXXXXXXXXXXXXXXXX".into(),
         ),
         (
             "application_key".to_string(),
-            std::env::var("B2_APPLICATION_KEY").unwrap_or_default(),
+            "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX".into(),
         ),
-        (
-            "bucket".to_string(),
-            std::env::var("BUCKET_NAME").unwrap_or_default(),
-        ),
-        (
-            "bucket_id".to_string(),
-            std::env::var("BUCKET_ID").unwrap_or_default(),
-        ),
+        ("bucket".to_string(), "RGMT-Books".into()),
+        ("bucket_id".to_string(), "XXXXXXXXXXXXXXXXXXXXXXXX".into()),
+        ("root".to_string(), "lightnovels/".into()),
     ]);
 
     use opendal::HttpTransporter;
@@ -35,7 +30,7 @@ pub async fn _main() -> eyre::Result<()> {
     let op = Operator::from_iter::<services::B2>(opcfg)?
         .with_context(OperationContext::new().with_http_transport(HttpTransporter::new(transport)));
 
-    for entry in op.list("lightnovels/").await? {
+    for entry in op.list("").await? {
         // println!("{}", entry.path());
         if !entry.path().ends_with(".epub") {
             continue;

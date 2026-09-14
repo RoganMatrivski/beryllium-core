@@ -9,6 +9,7 @@ pub struct EpubMeta {
     pub author: Option<String>,
     pub identifier: Option<String>,
     pub language: Option<String>,
+    pub cover_image: Option<Vec<u8>>,
 }
 
 pub struct OpendalCursor {
@@ -103,8 +104,110 @@ pub fn read_epub_metadata(op: opendal::Operator, path: &str) -> eyre::Result<Epu
     let mut opf_xml = String::new();
     opf_entry.reader().read_to_string(&mut opf_xml)?;
 
-    let epub_meta = parse_opf_metadata(&opf_xml);
-    Ok(epub_meta)
+    let title = extract_tag_content(&opf_xml, "dc:title");
+    let author = extract_tag_content(&opf_xml, "dc:creator");
+    let identifier = extract_tag_content(&opf_xml, "dc:identifier");
+    let language = extract_tag_content(&opf_xml, "dc:language");
+
+    let mut cover_image = None;
+
+    // Try EPUB 3 cover property first: <item id="..." href="..." properties="cover-image"/>
+    let mut cover_href = None;
+    for line in opf_xml.lines() {
+        if line.contains("<item") && line.contains("cover-image") {
+            if let Some(href) = extract_attribute(line, "href") {
+                cover_href = Some(href);
+                break;
+            }
+        }
+    }
+
+    // If not found, try EPUB 2 meta: <meta name="cover" content="cover-item-id"/>
+    if cover_href.is_none() {
+        let mut cover_id = None;
+        for line in opf_xml.lines() {
+            if line.contains("<meta")
+                && (line.contains("name=\"cover\"") || line.contains("name='cover'"))
+            {
+                if let Some(content) = extract_attribute(line, "content") {
+                    cover_id = Some(content);
+                    break;
+                }
+            }
+        }
+        if let Some(id) = cover_id {
+            // Find <item id="{id}" href="...">
+            for line in opf_xml.lines() {
+                if line.contains("<item")
+                    && (line.contains(&format!("id=\"{}\"", id))
+                        || line.contains(&format!("id='{}'", id)))
+                {
+                    if let Some(href) = extract_attribute(line, "href") {
+                        cover_href = Some(href);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // If still not found, search for common names like cover.jpg, cover.png
+    if cover_href.is_none() {
+        for entry in archive.entries() {
+            let name = &entry.name;
+            let lower = name.to_lowercase();
+            if (lower.contains("cover") || lower.contains("title"))
+                && (lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png"))
+            {
+                cover_href = Some(name.clone());
+                break;
+            }
+        }
+    }
+
+    if let Some(href) = cover_href {
+        let full_cover_path = resolve_path(&opf_path, &href);
+        if let Some(entry) = archive
+            .by_name(&full_cover_path)
+            .or_else(|| archive.by_name(&href))
+        {
+            let mut reader = entry.reader();
+            let mut buf = Vec::new();
+            reader.read_to_end(&mut buf)?;
+            cover_image = Some(buf);
+        }
+    }
+
+    Ok(EpubMeta {
+        title,
+        author,
+        identifier,
+        language,
+        cover_image,
+    })
+}
+
+fn resolve_path(base: &str, relative: &str) -> String {
+    if let Some(idx) = base.rfind('/') {
+        format!("{}/{}", &base[..idx], relative)
+    } else {
+        relative.to_string()
+    }
+}
+
+fn extract_attribute(line: &str, attr: &str) -> Option<String> {
+    let pattern = format!("{path}=", path = attr);
+    if let Some(idx) = line.find(&pattern) {
+        let rest = &line[idx + pattern.len()..];
+        let quote = rest.chars().next()?;
+        if quote == '"' || quote == '\'' {
+            let rest = &rest[1..];
+            if let Some(end_idx) = rest.find(quote) {
+                return Some(rest[..end_idx].to_string());
+            }
+        }
+    }
+    None
 }
 
 fn extract_opf_path(xml: &str) -> Option<String> {
@@ -140,13 +243,4 @@ fn extract_tag_content(xml: &str, tag_name: &str) -> Option<String> {
         }
     }
     None
-}
-
-fn parse_opf_metadata(xml: &str) -> EpubMeta {
-    EpubMeta {
-        title: extract_tag_content(xml, "dc:title"),
-        author: extract_tag_content(xml, "dc:creator"),
-        identifier: extract_tag_content(xml, "dc:identifier"),
-        language: extract_tag_content(xml, "dc:language"),
-    }
 }

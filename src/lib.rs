@@ -84,12 +84,12 @@ impl BerylliumCore {
         }
     }
 
-    pub async fn get_books_path(&self) -> Result<Vec<String>, AppError> {
+    pub async fn get_books(&self) -> Result<Vec<ObjectMeta>, AppError> {
         let res = self.op.list_with("").recursive(true).await?;
         Ok(res
             .into_iter()
             .filter(|e| e.metadata().is_file() && e.name().ends_with("epub"))
-            .map(|x| x.path().to_string())
+            .map(|x| ObjectMeta::from(x.metadata()).with_path(x.path().to_string()))
             .collect::<Vec<_>>())
     }
 
@@ -112,5 +112,40 @@ impl BerylliumCore {
             .await?
             .uri()
             .to_string())
+    }
+
+    pub async fn stat(&self, path: String) -> Result<ObjectMeta, AppError> {
+        Ok(ObjectMeta::from(&self.op.stat(&path).await?).with_path(path))
+    }
+}
+
+#[data]
+#[derive(Clone)]
+pub struct ObjectMeta {
+    pub path: String,
+    pub size: u64,
+    pub last_modified: u64,
+    pub etag: String,
+    pub is_file: bool,
+}
+
+impl From<&opendal::Metadata> for ObjectMeta {
+    fn from(value: &opendal::Metadata) -> Self {
+        Self {
+            path: "".into(),
+            size: value.content_length(),
+            last_modified: value
+                .last_modified()
+                .map(|x| x.into_inner().as_millisecond() as u64)
+                .unwrap_or_default(),
+            etag: value.etag().unwrap_or_default().to_string(),
+            is_file: value.is_file(),
+        }
+    }
+}
+
+impl ObjectMeta {
+    pub fn with_path(self, path: String) -> Self {
+        Self { path, ..self }
     }
 }
