@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use boltffi::*;
-use opendal::{OperationContext, Operator, services};
+use opendal::{OperationContext, Operator};
 
 use crate::transport::UreqTransport;
 

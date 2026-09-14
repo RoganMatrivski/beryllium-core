@@ -1,0 +1,23 @@
+// Folder-specific settings
+//
+// For a full list of overridable settings, and general information on folder-specific settings,
+// see the documentation: https://zed.dev/docs/configuring-zed#settings-files
+{
+  "lsp": {
+    "rust-analyzer": {
+      "initialization_options": {
+        "diagnostics": {
+          // These macros are intentionally skipped only during editor analysis.
+          "disabled": ["proc-macro-disabled"]
+        },
+        "procMacro": {
+          "ignored": {
+            // Editor-only workaround for missing macro source spans:
+            // https://github.com/boltffi/boltffi/issues/862
+            "boltffi_macros": ["data", "error"]
+          }
+        }
+      }
+    }
+  }
+}
