@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use boltffi::*;
 use opendal::{OperationContext, Operator};
@@ -34,6 +35,15 @@ pub struct BerylliumCore {
     op: opendal::Operator,
 }
 
+fn register_schema() {
+    use opendal::services::*;
+
+    let registry = opendal::OperatorRegistry::get();
+
+    register_b2_service(&registry);
+    register_memory_service(&registry);
+}
+
 #[export]
 #[beryllium_core_derive::wrap_err_impl]
 impl BerylliumCore {
@@ -60,6 +70,8 @@ impl BerylliumCore {
         UreqTransport::install_default();
 
         use opendal::HttpTransporter;
+
+        register_schema();
 
         let transport = UreqTransport::new();
         let op = Operator::via_iter(&scheme, cfg).unwrap().with_context(
