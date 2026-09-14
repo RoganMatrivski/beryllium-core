@@ -8,51 +8,69 @@ use crate::transport::UreqTransport;
 pub mod epub;
 pub mod transport;
 
-pub struct EpubEnumerator {
+#[error]
+#[derive(Debug)]
+pub struct AppError {
+    pub message: String,
+}
+
+impl std::fmt::Display for AppError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+
+impl From<eyre::Report> for AppError {
+    fn from(e: eyre::Report) -> Self {
+        AppError {
+            message: e.to_string(),
+        }
+    }
+}
+
+pub type AppResult<T> = Result<T, AppError>;
+
+pub struct BerylliumCore {
     op: opendal::Operator,
 }
 
 #[export]
-impl EpubEnumerator {
+#[beryllium_core_derive::wrap_err_impl]
+impl BerylliumCore {
     pub fn new_test() -> Self {
         Self::new(
-            "XXXXXXXXXXXXXXXXXXXXXXXXX".into(),
-            "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX".into(),
-            "RGMT-Books".into(),
-            "XXXXXXXXXXXXXXXXXXXXXXXX".into(),
+            "b2".into(),
+            HashMap::from([
+                (
+                    "application_key_id".to_string(),
+                    "XXXXXXXXXXXXXXXXXXXXXXXXX".into(),
+                ),
+                (
+                    "application_key".to_string(),
+                    "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX".into(),
+                ),
+                ("bucket".to_string(), "RGMT-Books".into()),
+                ("bucket_id".to_string(), "XXXXXXXXXXXXXXXXXXXXXXXX".into()),
+                ("root".to_string(), "lightnovels/".into()),
+            ]),
         )
     }
 
-    pub fn new(
-        app_key_id: String,
-        app_key: String,
-        bucket_name: String,
-        bucket_id: String,
-    ) -> Self {
+    pub fn new(scheme: String, cfg: HashMap<String, String>) -> Self {
         UreqTransport::install_default();
-
-        let opcfg = HashMap::from([
-            ("application_key_id".to_string(), app_key_id),
-            ("application_key".to_string(), app_key),
-            ("bucket".to_string(), bucket_name),
-            ("bucket_id".to_string(), bucket_id),
-            ("root".to_string(), "lightnovels/".to_string()),
-        ]);
 
         use opendal::HttpTransporter;
 
         let transport = UreqTransport::new();
-        let op = Operator::from_iter::<services::B2>(opcfg)
-            .unwrap()
-            .with_context(
-                OperationContext::new().with_http_transport(HttpTransporter::new(transport)),
-            );
+        let op = Operator::via_iter(&scheme, cfg).unwrap().with_context(
+            OperationContext::new().with_http_transport(HttpTransporter::new(transport)),
+        );
 
         Self { op }
     }
 
     pub async fn test(&self) -> Vec<String> {
-        match self.op.list("lightnovels/").await {
+        match self.op.list("").await {
             Ok(entries) => {
                 let names: Vec<String> =
                     entries.into_iter().map(|x| x.name().to_string()).collect();
@@ -64,5 +82,35 @@ impl EpubEnumerator {
             }
             Err(e) => vec![format!("ERROR: {e}")],
         }
+    }
+
+    pub async fn get_books_path(&self) -> Result<Vec<String>, AppError> {
+        let res = self.op.list_with("").recursive(true).await?;
+        Ok(res
+            .into_iter()
+            .filter(|e| e.metadata().is_file() && e.name().ends_with("epub"))
+            .map(|x| x.path().to_string())
+            .collect::<Vec<_>>())
+    }
+
+    pub async fn get_book_metadata(&self, path: String) -> Result<epub::EpubMeta, AppError> {
+        Ok(epub::read_epub_metadata(self.op.clone(), &path)?)
+    }
+
+    pub async fn get_book(&self, path: String) -> Result<Vec<u8>, AppError> {
+        Ok(self.op.read(&path).await?.to_vec())
+    }
+
+    pub async fn get_presigned_read(
+        &self,
+        path: String,
+        ttl_secs: u64,
+    ) -> Result<String, AppError> {
+        Ok(self
+            .op
+            .presign_read(&path, std::time::Duration::from_secs(ttl_secs))
+            .await?
+            .uri()
+            .to_string())
     }
 }

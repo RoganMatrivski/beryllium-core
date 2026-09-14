@@ -1,7 +1,8 @@
-use std::io::Read;
-use rc_zip_sync::{HasCursor, ReadZipWithSize};
 use opendal::options::ReadOptions;
+use rc_zip_sync::{HasCursor, ReadZipWithSize};
+use std::io::Read;
 
+#[boltffi::data]
 #[derive(Debug, Default)]
 pub struct EpubMeta {
     pub title: Option<String>,
@@ -68,10 +69,7 @@ impl HasCursor for OpendalCursor {
     }
 }
 
-pub fn read_epub_metadata(
-    op: opendal::Operator,
-    path: &str,
-) -> eyre::Result<EpubMeta> {
+pub fn read_epub_metadata(op: opendal::Operator, path: &str) -> eyre::Result<EpubMeta> {
     let meta = poll_ready(op.stat(path))??;
     let size = meta.content_length();
 
@@ -90,7 +88,9 @@ pub fn read_epub_metadata(
         .ok_or_else(|| eyre::eyre!("META-INF/container.xml not found"))?;
 
     let mut container_xml = String::new();
-    container_entry.reader().read_to_string(&mut container_xml)?;
+    container_entry
+        .reader()
+        .read_to_string(&mut container_xml)?;
 
     let opf_path = extract_opf_path(&container_xml)
         .ok_or_else(|| eyre::eyre!("failed to extract OPF path from container.xml"))?;
