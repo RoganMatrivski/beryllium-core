@@ -187,7 +187,7 @@ pub fn read_epub_metadata(op: opendal::Operator, path: &str) -> eyre::Result<Epu
     })
 }
 
-fn resolve_path(base: &str, relative: &str) -> String {
+pub fn resolve_path(base: &str, relative: &str) -> String {
     if let Some(idx) = base.rfind('/') {
         format!("{}/{}", &base[..idx], relative)
     } else {
@@ -195,7 +195,7 @@ fn resolve_path(base: &str, relative: &str) -> String {
     }
 }
 
-fn extract_attribute(line: &str, attr: &str) -> Option<String> {
+pub fn extract_attribute(line: &str, attr: &str) -> Option<String> {
     let pattern = format!("{path}=", path = attr);
     if let Some(idx) = line.find(&pattern) {
         let rest = &line[idx + pattern.len()..];
@@ -210,7 +210,7 @@ fn extract_attribute(line: &str, attr: &str) -> Option<String> {
     None
 }
 
-fn extract_opf_path(xml: &str) -> Option<String> {
+pub fn extract_opf_path(xml: &str) -> Option<String> {
     for line in xml.lines() {
         if line.contains("<rootfile") || line.contains("full-path=") {
             if let Some(idx) = xml.find("full-path=") {
@@ -228,7 +228,7 @@ fn extract_opf_path(xml: &str) -> Option<String> {
     None
 }
 
-fn extract_tag_content(xml: &str, tag_name: &str) -> Option<String> {
+pub fn extract_tag_content(xml: &str, tag_name: &str) -> Option<String> {
     let open_pattern = format!("<{}", tag_name);
     let close_pattern = format!("</{}>", tag_name);
 

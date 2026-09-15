@@ -47,6 +47,8 @@ dependencies = [
  "futures-util",
  "opendal",
  "rc-zip-sync",
+ "rc-zip-tokio",
+ "tokio",
  "ureq",
 ]
 
@@ -978,6 +980,21 @@ dependencies = [
  "oval",
  "positioned-io",
  "rc-zip",
+ "tracing",
+]
+
+[[package]]
+name = "rc-zip-tokio"
+version = "4.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "703293f032e2a5452322c3637457651711dad61aefc696797f63152cf2e64f92"
+dependencies = [
+ "futures-util",
+ "oval",
+ "pin-project-lite",
+ "positioned-io",
+ "rc-zip",
+ "tokio",
  "tracing",
 ]
 

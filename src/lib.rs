@@ -7,6 +7,7 @@ use opendal::{OperationContext, Operator};
 use crate::transport::UreqTransport;
 
 pub mod epub;
+pub mod epub_async;
 pub mod transport;
 
 #[error]
@@ -42,6 +43,12 @@ fn register_schema() {
 
     register_b2_service(&registry);
     register_memory_service(&registry);
+}
+
+impl BerylliumCore {
+    pub fn from_op(op: opendal::Operator) -> Self {
+        Self { op }
+    }
 }
 
 #[export]
@@ -107,6 +114,55 @@ impl BerylliumCore {
 
     pub async fn get_book_metadata(&self, path: String) -> Result<epub::EpubMeta, AppError> {
         Ok(epub::read_epub_metadata(self.op.clone(), &path)?)
+    }
+
+    pub async fn get_book_metadata_async(
+        &self,
+        path: String,
+        include_cover: bool,
+    ) -> Result<epub_async::EpubMetaAsync, AppError> {
+        Ok(epub_async::read_epub_metadata_async(self.op.clone(), &path, include_cover).await?)
+    }
+
+    pub fn test_asdf(&self) -> Result<Vec<(u64, u64)>, AppError> {
+        let base = std::time::Instant::now();
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+
+        rt.block_on(async {
+            let books = self.op.list("").await?;
+
+            let mut joinset = tokio::task::JoinSet::new();
+
+            for job in books {
+                let newself = Self::from_op(self.op.clone());
+                let path = job.path().to_string();
+
+                joinset.spawn(async move {
+                    let start = base.elapsed().as_millis() as u64;
+
+                    let result = newself.get_book_metadata_async(path, false).await;
+
+                    let end = base.elapsed().as_millis() as u64;
+
+                    (start, end, result)
+                });
+            }
+
+            let mut results = vec![];
+
+            while let Some(res) = joinset.join_next().await {
+                let (start, end, res) = res?;
+
+                if res.is_ok() {
+                    results.push((start, end));
+                }
+            }
+
+            Ok(results)
+        })
     }
 
     pub async fn get_book(&self, path: String) -> Result<Vec<u8>, AppError> {
