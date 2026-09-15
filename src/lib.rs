@@ -4,10 +4,9 @@ use std::sync::Arc;
 use boltffi::*;
 use opendal::{OperationContext, Operator};
 
-use crate::transport::UreqTransport;
+use crate::transport::ReqwestTransport;
 
 pub mod epub;
-pub mod epub_async;
 pub mod transport;
 
 #[error]
@@ -74,13 +73,13 @@ impl BerylliumCore {
     }
 
     pub fn new(scheme: String, cfg: HashMap<String, String>) -> Self {
-        UreqTransport::install_default();
+        ReqwestTransport::install_default();
 
         use opendal::HttpTransporter;
 
         register_schema();
 
-        let transport = UreqTransport::new();
+        let transport = ReqwestTransport::new();
         let op = Operator::via_iter(&scheme, cfg).unwrap().with_context(
             OperationContext::new().with_http_transport(HttpTransporter::new(transport)),
         );
@@ -112,16 +111,12 @@ impl BerylliumCore {
             .collect::<Vec<_>>())
     }
 
-    pub async fn get_book_metadata(&self, path: String) -> Result<epub::EpubMeta, AppError> {
-        Ok(epub::read_epub_metadata(self.op.clone(), &path)?)
-    }
-
-    pub async fn get_book_metadata_async(
+    pub async fn get_book_metadata(
         &self,
         path: String,
         include_cover: bool,
-    ) -> Result<epub_async::EpubMetaAsync, AppError> {
-        Ok(epub_async::read_epub_metadata_async(self.op.clone(), &path, include_cover).await?)
+    ) -> Result<epub::EpubMeta, AppError> {
+        Ok(epub::read_epub_metadata_with_options(self.op.clone(), &path, include_cover).await?)
     }
 
     pub fn test_asdf(&self) -> Result<Vec<(u64, u64)>, AppError> {
@@ -143,7 +138,7 @@ impl BerylliumCore {
                 joinset.spawn(async move {
                     let start = base.elapsed().as_millis() as u64;
 
-                    let result = newself.get_book_metadata_async(path, false).await;
+                    let result = newself.get_book_metadata(path, false).await;
 
                     let end = base.elapsed().as_millis() as u64;
 
@@ -163,6 +158,20 @@ impl BerylliumCore {
 
             Ok(results)
         })
+    }
+
+    pub async fn test_reqwest(&self) -> Result<String, AppError> {
+        let fut = async {
+            let client = reqwest::Client::new();
+            let res = client
+                .get("https://httpbin.org/get")
+                .send()
+                .await?
+                .text()
+                .await?;
+            Ok(res)
+        };
+        crate::transport::RuntimeFuture::new(fut).await
     }
 
     pub async fn get_book(&self, path: String) -> Result<Vec<u8>, AppError> {
@@ -189,6 +198,10 @@ impl BerylliumCore {
     pub fn get_books_streamer(&self) -> BookStreamer {
         BookStreamer::new(self.op.clone())
     }
+
+    pub fn get_books_meta_streamer(&self) -> BookMetaStreamer {
+        BookMetaStreamer::new(self.op.clone())
+    }
 }
 
 pub struct BookStreamer {
@@ -201,7 +214,8 @@ impl BookStreamer {
         let producer_clone = Arc::clone(&books_producer);
 
         std::thread::spawn(move || {
-            futures_executor::block_on(async {
+            let rt = crate::transport::get_tokio_runtime();
+            rt.block_on(async {
                 use futures_util::TryStreamExt;
                 let mut lister = match op.lister_with("").recursive(true).await {
                     Ok(l) => l,
@@ -225,6 +239,64 @@ impl BookStreamer {
 impl BookStreamer {
     #[ffi_stream(item = ObjectMeta)]
     pub fn get_books_streaming(&self) -> Arc<EventSubscription<ObjectMeta>> {
+        self.books_producer.subscribe()
+    }
+}
+
+pub struct BookMetaStreamer {
+    books_producer: Arc<StreamProducer<(ObjectMeta, epub::EpubMeta)>>,
+}
+
+impl BookMetaStreamer {
+    pub fn new(op: opendal::Operator) -> Self {
+        let books_producer = Arc::new(StreamProducer::new(4096));
+        let producer_clone = Arc::clone(&books_producer);
+
+        std::thread::spawn(move || {
+            let rt = crate::transport::get_tokio_runtime();
+            rt.block_on(async {
+                use futures_util::TryStreamExt;
+                let mut lister = match op.clone().lister_with("").recursive(true).await {
+                    Ok(l) => l,
+                    Err(_) => return,
+                };
+                let mut join_set = tokio::task::JoinSet::new();
+                let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+
+                while let Ok(Some(entry)) = lister.try_next().await {
+                    if entry.metadata().is_file() && entry.name().ends_with("epub") {
+                        let meta =
+                            ObjectMeta::from(entry.metadata()).with_path(entry.path().to_string());
+                        let op_clone = op.clone();
+                        let path = entry.path().to_string();
+                        let sem_clone = Arc::clone(&semaphore);
+
+                        join_set.spawn(async move {
+                            let _permit = sem_clone.acquire().await.expect("semaphore acquire");
+                            let bookmeta = epub::read_epub_metadata(op_clone, &path)
+                                .await
+                                .expect("Failed to get meta");
+                            (meta, bookmeta)
+                        });
+                    }
+                }
+
+                while let Some(res) = join_set.join_next().await {
+                    if let Ok(item) = res {
+                        producer_clone.push(item);
+                    }
+                }
+            });
+        });
+
+        Self { books_producer }
+    }
+}
+
+#[export]
+impl BookMetaStreamer {
+    #[ffi_stream(item = (ObjectMeta, epub::EpubMeta))]
+    pub fn get_books_streaming(&self) -> Arc<EventSubscription<(ObjectMeta, epub::EpubMeta)>> {
         self.books_producer.subscribe()
     }
 }

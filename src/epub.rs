@@ -1,9 +1,13 @@
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 use opendal::options::ReadOptions;
-use rc_zip_sync::{HasCursor, ReadZipWithSize};
-use std::io::Read;
+use rc_zip_tokio::{HasCursor, ReadZipWithSize};
+use tokio::io::{AsyncRead, AsyncSeek, SeekFrom};
 
 #[boltffi::data]
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct EpubMeta {
     pub title: Option<String>,
     pub author: Option<String>,
@@ -12,6 +16,9 @@ pub struct EpubMeta {
     pub cover_image: Option<Vec<u8>>,
 }
 
+type PendingRead = Pin<Box<dyn Future<Output = opendal::Result<opendal::Buffer>> + Send>>;
+
+#[derive(Clone)]
 pub struct OpendalCursor {
     op: opendal::Operator,
     path: String,
@@ -19,59 +26,121 @@ pub struct OpendalCursor {
     size: u64,
 }
 
-fn poll_ready<F: std::future::Future>(f: F) -> std::io::Result<F::Output> {
-    let mut f = std::pin::pin!(f);
-    let waker = std::task::Waker::noop();
-    let mut cx = std::task::Context::from_waker(waker);
-    match f.as_mut().poll(&mut cx) {
-        std::task::Poll::Ready(val) => Ok(val),
-        std::task::Poll::Pending => Err(std::io::Error::new(
-            std::io::ErrorKind::WouldBlock,
-            "transport operation was not immediately ready; make sure synchronous UreqTransport is configured",
-        )),
+pub struct OpendalCursorReader {
+    cursor: OpendalCursor,
+    pending: Option<PendingRead>,
+}
+
+impl From<OpendalCursor> for OpendalCursorReader {
+    fn from(cursor: OpendalCursor) -> Self {
+        Self {
+            cursor,
+            pending: None,
+        }
     }
 }
 
-impl Read for OpendalCursor {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.offset >= self.size {
-            return Ok(0);
+impl AsyncRead for OpendalCursorReader {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let this = unsafe { self.get_unchecked_mut() };
+
+        loop {
+            if let Some(fut) = this.pending.as_mut() {
+                return match fut.as_mut().poll(cx) {
+                    Poll::Ready(Ok(bs)) => {
+                        let bytes = bs.to_bytes();
+                        let n = bytes.len();
+                        buf.put_slice(&bytes);
+                        this.cursor.offset += n as u64;
+                        this.pending = None;
+                        Poll::Ready(Ok(()))
+                    }
+                    Poll::Ready(Err(e)) => {
+                        this.pending = None;
+                        Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::Other,
+                            e.to_string(),
+                        )))
+                    }
+                    Poll::Pending => Poll::Pending,
+                };
+            }
+
+            if this.cursor.offset >= this.cursor.size {
+                return Poll::Ready(Ok(()));
+            }
+            let remaining = this.cursor.size - this.cursor.offset;
+            let to_read = (buf.remaining() as u64).min(remaining);
+            if to_read == 0 {
+                return Poll::Ready(Ok(()));
+            }
+            let start = this.cursor.offset;
+            let end = start + to_read;
+
+            let op = this.cursor.op.clone();
+            let path = this.cursor.path.clone();
+
+            this.pending = Some(Box::pin(async move {
+                op.read_options(
+                    &path,
+                    ReadOptions {
+                        range: (start..end).into(),
+                        ..Default::default()
+                    },
+                )
+                .await
+            }));
         }
-        let remaining = self.size - self.offset;
-        let to_read = (buf.len() as u64).min(remaining);
-        let end = self.offset + to_read;
+    }
+}
 
-        let opts = ReadOptions {
-            range: (self.offset..end).into(),
-            ..Default::default()
+impl AsyncSeek for OpendalCursorReader {
+    fn start_seek(mut self: Pin<&mut Self>, position: SeekFrom) -> std::io::Result<()> {
+        let new_offset = match position {
+            SeekFrom::Start(n) => n as i64,
+            SeekFrom::Current(n) => self.cursor.offset as i64 + n,
+            SeekFrom::End(n) => self.cursor.size as i64 + n,
         };
+        self.cursor.offset = new_offset.max(0) as u64;
+        self.pending = None;
+        Ok(())
+    }
 
-        let bs = poll_ready(self.op.read_options(&self.path, opts))?
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
-
-        let bytes = bs.to_bytes();
-        let n = bytes.len();
-        buf[..n].copy_from_slice(&bytes);
-        self.offset += n as u64;
-        Ok(n)
+    fn poll_complete(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<u64>> {
+        Poll::Ready(Ok(self.cursor.offset))
     }
 }
 
 impl HasCursor for OpendalCursor {
-    type Cursor<'a> = OpendalCursor;
+    type Cursor<'a>
+        = OpendalCursorReader
+    where
+        Self: 'a;
 
     fn cursor_at(&self, offset: u64) -> Self::Cursor<'_> {
-        OpendalCursor {
+        OpendalCursorReader::from(OpendalCursor {
             op: self.op.clone(),
             path: self.path.clone(),
             offset,
             size: self.size,
-        }
+        })
     }
 }
 
-pub fn read_epub_metadata(op: opendal::Operator, path: &str) -> eyre::Result<EpubMeta> {
-    let meta = poll_ready(op.stat(path))??;
+pub async fn read_epub_metadata(op: opendal::Operator, path: &str) -> eyre::Result<EpubMeta> {
+    read_epub_metadata_with_options(op, path, true).await
+}
+
+pub async fn read_epub_metadata_with_options(
+    op: opendal::Operator,
+    path: &str,
+    include_cover: bool,
+) -> eyre::Result<EpubMeta> {
+    let meta = op.stat(path).await?;
     let size = meta.content_length();
 
     let cursor = OpendalCursor {
@@ -81,28 +150,24 @@ pub fn read_epub_metadata(op: opendal::Operator, path: &str) -> eyre::Result<Epu
         size,
     };
 
-    let archive = cursor.read_zip_with_size(size)?;
+    let archive = cursor.read_zip_with_size(size).await?;
 
-    // 1. Read META-INF/container.xml
     let container_entry = archive
         .by_name("META-INF/container.xml")
         .ok_or_else(|| eyre::eyre!("META-INF/container.xml not found"))?;
 
-    let mut container_xml = String::new();
-    container_entry
-        .reader()
-        .read_to_string(&mut container_xml)?;
+    let container_bytes = container_entry.bytes().await?;
+    let container_xml = String::from_utf8(container_bytes)?;
 
     let opf_path = extract_opf_path(&container_xml)
         .ok_or_else(|| eyre::eyre!("failed to extract OPF path from container.xml"))?;
 
-    // 2. Read OPF package document
     let opf_entry = archive
         .by_name(&opf_path)
         .ok_or_else(|| eyre::eyre!("OPF file not found in zip: {}", opf_path))?;
 
-    let mut opf_xml = String::new();
-    opf_entry.reader().read_to_string(&mut opf_xml)?;
+    let opf_bytes = opf_entry.bytes().await?;
+    let opf_xml = String::from_utf8(opf_bytes)?;
 
     let title = extract_tag_content(&opf_xml, "dc:title");
     let author = extract_tag_content(&opf_xml, "dc:creator");
@@ -110,71 +175,69 @@ pub fn read_epub_metadata(op: opendal::Operator, path: &str) -> eyre::Result<Epu
     let language = extract_tag_content(&opf_xml, "dc:language");
 
     let mut cover_image = None;
+    if include_cover {
+        let mut cover_href = None;
 
-    // Try EPUB 3 cover property first: <item id="..." href="..." properties="cover-image"/>
-    let mut cover_href = None;
-    for line in opf_xml.lines() {
-        if line.contains("<item") && line.contains("cover-image") {
-            if let Some(href) = extract_attribute(line, "href") {
-                cover_href = Some(href);
-                break;
-            }
-        }
-    }
-
-    // If not found, try EPUB 2 meta: <meta name="cover" content="cover-item-id"/>
-    if cover_href.is_none() {
-        let mut cover_id = None;
         for line in opf_xml.lines() {
-            if line.contains("<meta")
-                && (line.contains("name=\"cover\"") || line.contains("name='cover'"))
-            {
-                if let Some(content) = extract_attribute(line, "content") {
-                    cover_id = Some(content);
+            if line.contains("<item") && line.contains("cover-image") {
+                if let Some(href) = extract_attribute(line, "href") {
+                    cover_href = Some(href);
                     break;
                 }
             }
         }
-        if let Some(id) = cover_id {
-            // Find <item id="{id}" href="...">
+
+        if cover_href.is_none() {
+            let mut cover_id = None;
             for line in opf_xml.lines() {
-                if line.contains("<item")
-                    && (line.contains(&format!("id=\"{}\"", id))
-                        || line.contains(&format!("id='{}'", id)))
+                if line.contains("<meta")
+                    && (line.contains("name=\"cover\"") || line.contains("name='cover'"))
                 {
-                    if let Some(href) = extract_attribute(line, "href") {
-                        cover_href = Some(href);
+                    if let Some(content) = extract_attribute(line, "content") {
+                        cover_id = Some(content);
                         break;
                     }
                 }
             }
-        }
-    }
-
-    // If still not found, search for common names like cover.jpg, cover.png
-    if cover_href.is_none() {
-        for entry in archive.entries() {
-            let name = &entry.name;
-            let lower = name.to_lowercase();
-            if (lower.contains("cover") || lower.contains("title"))
-                && (lower.ends_with(".jpg") || lower.ends_with(".jpeg") || lower.ends_with(".png"))
-            {
-                cover_href = Some(name.clone());
-                break;
+            if let Some(id) = cover_id {
+                for line in opf_xml.lines() {
+                    if line.contains("<item")
+                        && (line.contains(&format!("id=\"{}\"", id))
+                            || line.contains(&format!("id='{}'", id)))
+                    {
+                        if let Some(href) = extract_attribute(line, "href") {
+                            cover_href = Some(href);
+                            break;
+                        }
+                    }
+                }
             }
         }
-    }
 
-    if let Some(href) = cover_href {
-        let full_cover_path = resolve_path(&opf_path, &href);
-        if let Some(entry) = archive
-            .by_name(&full_cover_path)
-            .or_else(|| archive.by_name(&href))
-        {
-            let mut reader = entry.reader();
-            let mut buf = Vec::new();
-            reader.read_to_end(&mut buf)?;
-            cover_image = Some(buf);
+        if cover_href.is_none() {
+            for entry in archive.entries() {
+                let name = &entry.name;
+                let lower = name.to_lowercase();
+                if (lower.contains("cover") || lower.contains("title"))
+                    && (lower.ends_with(".jpg")
+                        || lower.ends_with(".jpeg")
+                        || lower.ends_with(".png"))
+                {
+                    cover_href = Some(name.clone());
+                    break;
+                }
+            }
+        }
+
+        if let Some(href) = cover_href {
+            let full_cover_path = resolve_path(&opf_path, &href);
+            if let Some(entry) = archive
+                .by_name(&full_cover_path)
+                .or_else(|| archive.by_name(&href))
+            {
+                let bytes = entry.bytes().await?;
+                cover_image = Some(bytes);
+            }
         }
     }
 

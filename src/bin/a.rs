@@ -1,14 +1,14 @@
 use std::collections::HashMap;
 
-use beryllium_core::transport::UreqTransport;
+use beryllium_core::transport::ReqwestTransport;
 use opendal::{
     OperationContext, Operator,
     services::{self},
 };
 
 pub async fn _main() -> eyre::Result<()> {
-    // Install UreqTransport globally for any OpenDAL operator created
-    UreqTransport::install_default();
+    // Install ReqwestTransport globally for any OpenDAL operator created
+    ReqwestTransport::install_default();
 
     let opcfg = HashMap::from([
         (
@@ -26,7 +26,7 @@ pub async fn _main() -> eyre::Result<()> {
 
     use opendal::HttpTransporter;
 
-    let transport = UreqTransport::new();
+    let transport = ReqwestTransport::new();
     let op = Operator::from_iter::<services::B2>(opcfg)?
         .with_context(OperationContext::new().with_http_transport(HttpTransporter::new(transport)));
 
@@ -36,7 +36,7 @@ pub async fn _main() -> eyre::Result<()> {
             continue;
         }
         eprintln!("PATH: {}", entry.path());
-        beryllium_core::epub::read_epub_metadata(op.clone(), entry.path())?;
+        beryllium_core::epub::read_epub_metadata(op.clone(), entry.path()).await?;
     }
 
     // println!("Initialized OpenDAL B2 Operator with UreqTransport!");
@@ -44,6 +44,9 @@ pub async fn _main() -> eyre::Result<()> {
 }
 
 pub fn main() -> eyre::Result<()> {
-    futures_executor::block_on(_main())?;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    rt.block_on(_main())?;
     Ok(())
 }

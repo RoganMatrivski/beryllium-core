@@ -1,49 +1,81 @@
 use std::fmt::{Debug, Formatter};
-use std::future::{self, Future};
-use std::io::Read;
+use std::future::Future;
 use std::mem;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::OnceLock;
+use std::task::{Context, Poll};
 
-use futures_util::future as futures_future;
+use futures_util::StreamExt;
+use http::{Request, Response};
 use opendal::raw::{parse_content_encoding, parse_content_length};
 use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, HttpTransporter, Result};
-use ureq::http::{self, Request, Response};
+use reqwest::Client;
+use tokio::runtime::Runtime;
 
-/// A synchronous HTTP transport for OpenDAL using `ureq::Agent`.
-#[derive(Clone)]
-pub struct UreqTransport {
-    agent: Arc<ureq::Agent>,
+/// Returns a reference to a process-wide lazy Tokio runtime.
+pub fn get_tokio_runtime() -> &'static Runtime {
+    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("failed to build tokio runtime")
+    })
 }
 
-impl Debug for UreqTransport {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("UreqTransport").finish()
+/// A wrapper future that enters the global Tokio runtime context on every `poll` invocation.
+/// This guarantees that reqwest, hyper, and tokio timers/I/O drivers work seamlessly
+/// even when driven by an external non-Tokio executor (e.g. BoltFFI thread).
+pub struct RuntimeFuture<F> {
+    inner: F,
+}
+
+impl<F> RuntimeFuture<F> {
+    pub fn new(inner: F) -> Self {
+        Self { inner }
     }
 }
 
-impl Default for UreqTransport {
+impl<F: Future> Future for RuntimeFuture<F> {
+    type Output = F::Output;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let _guard = get_tokio_runtime().enter();
+        // Safety: `inner` is pinned because `self` is pinned and `RuntimeFuture` does not move `inner`
+        let inner = unsafe { self.map_unchecked_mut(|s| &mut s.inner) };
+        inner.poll(cx)
+    }
+}
+
+/// An asynchronous HTTP transport for OpenDAL using `reqwest::Client`.
+#[derive(Clone)]
+pub struct ReqwestTransport {
+    client: Client,
+}
+
+impl Debug for ReqwestTransport {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReqwestTransport").finish()
+    }
+}
+
+impl Default for ReqwestTransport {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl UreqTransport {
-    /// Create a new `UreqTransport` with a default `ureq::Agent` configured to not treat HTTP status codes as errors.
+impl ReqwestTransport {
+    /// Create a new `ReqwestTransport` with a default `reqwest::Client`.
     pub fn new() -> Self {
-        let agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
-        Self {
-            agent: Arc::new(agent),
-        }
+        let _guard = get_tokio_runtime().enter();
+        let client = Client::builder().build().expect("build reqwest client");
+        Self { client }
     }
 
-    /// Create a `UreqTransport` from an existing `ureq::Agent`.
-    pub fn from_agent(agent: ureq::Agent) -> Self {
-        Self {
-            agent: Arc::new(agent),
-        }
+    /// Create a `ReqwestTransport` from an existing `reqwest::Client`.
+    pub fn from_client(client: Client) -> Self {
+        Self { client }
     }
 
     /// Install this transport as the process-wide default HTTP transport for OpenDAL.
@@ -52,91 +84,69 @@ impl UreqTransport {
     }
 }
 
-impl HttpTransport for UreqTransport {
+impl HttpTransport for ReqwestTransport {
     fn fetch(
         &self,
         req: Request<Buffer>,
     ) -> impl Future<Output = Result<Response<HttpBody>>> + Send {
-        let res = self.fetch_sync(req);
-        future::ready(res)
-    }
-}
+        let client = self.client.clone();
+        RuntimeFuture::new(async move {
+            let uri = req.uri().clone();
+            let is_head = req.method() == http::Method::HEAD;
+            let (parts, body) = req.into_parts();
 
-impl UreqTransport {
-    fn fetch_sync(&self, req: Request<Buffer>) -> Result<Response<HttpBody>> {
-        let uri = req.uri().clone();
-        let is_head = req.method() == http::Method::HEAD;
-        let (parts, body) = req.into_parts();
+            let mut reqwest_builder = client
+                .request(parts.method, parts.uri.to_string())
+                .version(parts.version)
+                .headers(parts.headers);
 
-        let mut ureq_req = http::Request::builder()
-            .method(parts.method)
-            .uri(uri.clone())
-            .version(parts.version);
-
-        if let Some(range) = parts.headers.get("range") {
-            if let Ok(s) = range.to_str() {
-                if let Some(rest) = s.strip_prefix("bytes=") {
-                    if let Some((start, end)) = rest.split_once('-') {
-                        if let (Ok(start), Ok(end)) = (start.parse::<u64>(), end.parse::<u64>()) {
-                            eprintln!("READ: {}", end.saturating_sub(start));
-                        }
-                    }
-                }
+            if !body.is_empty() {
+                reqwest_builder = reqwest_builder.body(body.to_vec());
             }
-        }
 
-        for (k, v) in parts.headers.iter() {
-            ureq_req = ureq_req.header(k, v);
-        }
+            let reqwest_req = reqwest_builder.build().map_err(|err| {
+                Error::new(ErrorKind::Unexpected, "build reqwest request")
+                    .with_operation("reqwest::fetch")
+                    .with_context("url", uri.to_string())
+                    .set_source(err)
+            })?;
 
-        let body_bytes: Vec<u8> = if body.is_empty() {
-            Vec::new()
-        } else {
-            body.to_vec()
-        };
+            let resp = client.execute(reqwest_req).await.map_err(|err| {
+                Error::new(ErrorKind::Unexpected, "send http request via reqwest")
+                    .with_operation("reqwest::send")
+                    .with_context("url", uri.to_string())
+                    .set_source(err)
+            })?;
 
-        let final_req = ureq_req.body(body_bytes).map_err(|err| {
-            Error::new(ErrorKind::Unexpected, "build ureq request")
-                .with_operation("ureq::fetch")
-                .with_context("url", uri.to_string())
-                .set_source(err)
-        })?;
+            let status = resp.status();
+            let version = resp.version();
+            let mut headers = resp.headers().clone();
 
-        let mut resp = self.agent.run(final_req).map_err(|err| {
-            Error::new(ErrorKind::Unexpected, "send http request via ureq")
-                .with_operation("ureq::send")
-                .with_context("url", uri.to_string())
-                .set_source(err)
-        })?;
+            let content_length = if is_head || parse_content_encoding(&headers)?.is_some() {
+                None
+            } else {
+                parse_content_length(&headers)?
+            };
 
-        let content_length = if is_head || parse_content_encoding(resp.headers())?.is_some() {
-            None
-        } else {
-            parse_content_length(resp.headers())?
-        };
+            let stream = resp.bytes_stream().map(|res| {
+                res.map(Buffer::from).map_err(|err| {
+                    Error::new(ErrorKind::Unexpected, "read response body from reqwest")
+                        .with_operation("reqwest::read")
+                        .set_source(err)
+                })
+            });
 
-        let mut hr = Response::builder()
-            .status(resp.status())
-            .version(resp.version())
-            .extension(uri.clone());
+            let bs = HttpBody::new(stream, content_length);
 
-        mem::swap(hr.headers_mut().unwrap(), resp.headers_mut());
+            let mut hr = Response::builder()
+                .status(status)
+                .version(version)
+                .extension(uri);
 
-        // Read response body synchronously
-        let mut reader = resp.into_body().into_reader();
-        let mut response_bytes = Vec::new();
-        reader.read_to_end(&mut response_bytes).map_err(|err| {
-            Error::new(ErrorKind::Unexpected, "read response body from ureq")
-                .with_operation("ureq::read")
-                .with_context("url", uri.to_string())
-                .set_source(err)
-        })?;
+            mem::swap(hr.headers_mut().unwrap(), &mut headers);
 
-        let buffer = Buffer::from(response_bytes);
-        let stream = futures_util::stream::once(futures_future::ok(buffer));
-        let bs = HttpBody::new(stream, content_length);
-
-        let resp = hr.body(bs).expect("response must build succeed");
-        Ok(resp)
+            let resp = hr.body(bs).expect("response must build succeed");
+            Ok(resp)
+        })
     }
 }
