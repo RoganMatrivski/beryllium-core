@@ -127,6 +127,21 @@ impl BerylliumCore {
         Ok(ObjectMeta::from(&self.op.stat(&path).await?).with_path(path))
     }
 
+    pub fn get_supported_storage_backends() -> Vec<String> {
+        opendal::OperatorRegistry::get()
+            .schemes()
+            .into_iter()
+            .collect()
+    }
+
+    pub async fn delete(&self, path: String) -> Result<(), AppError> {
+        Ok(self.op.delete(&path).await?)
+    }
+
+    pub async fn rename(&self, from: String, to: String) -> Result<(), AppError> {
+        Ok(self.op.rename(&from, &to).await?)
+    }
+
     pub fn get_books_streamer(&self, path: String, recursive: bool) -> ObjectStreamer {
         ObjectStreamer::new(self.op.clone(), path, recursive)
     }
