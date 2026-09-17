@@ -89,21 +89,6 @@ impl BerylliumCore {
         Self { op }
     }
 
-    pub async fn test(&self) -> Vec<String> {
-        match self.op.list("").await {
-            Ok(entries) => {
-                let names: Vec<String> =
-                    entries.into_iter().map(|x| x.name().to_string()).collect();
-                if names.is_empty() {
-                    vec!["<empty list, no error>".to_string()]
-                } else {
-                    names
-                }
-            }
-            Err(e) => vec![format!("ERROR: {e}")],
-        }
-    }
-
     pub async fn get_books(&self) -> Result<Vec<ObjectMeta>, AppError> {
         let res = self.op.list_with("").recursive(true).await?;
         Ok(res
@@ -119,6 +104,59 @@ impl BerylliumCore {
         include_cover: bool,
     ) -> Result<epub::EpubMeta, AppError> {
         Ok(epub::read_epub_metadata_with_options(self.op.clone(), &path, include_cover).await?)
+    }
+
+    pub async fn get_book(&self, path: String) -> Result<Vec<u8>, AppError> {
+        Ok(self.op.read(&path).await?.to_vec())
+    }
+
+    pub async fn get_presigned_read(
+        &self,
+        path: String,
+        ttl_secs: u64,
+    ) -> Result<String, AppError> {
+        Ok(self
+            .op
+            .presign_read(&path, std::time::Duration::from_secs(ttl_secs))
+            .await?
+            .uri()
+            .to_string())
+    }
+
+    pub async fn stat(&self, path: String) -> Result<ObjectMeta, AppError> {
+        Ok(ObjectMeta::from(&self.op.stat(&path).await?).with_path(path))
+    }
+
+    pub fn get_books_streamer(&self, path: String, recursive: bool) -> ObjectStreamer {
+        ObjectStreamer::new(self.op.clone(), path, recursive)
+    }
+
+    pub fn get_books_meta_streamer(
+        &self,
+        path: String,
+        recursive: bool,
+        include_cover: bool,
+    ) -> EpubScanStreamer {
+        EpubScanStreamer::new(self.op.clone(), path, recursive, include_cover)
+    }
+}
+
+#[export]
+#[beryllium_core_derive::wrap_err_impl]
+impl BerylliumCore {
+    pub async fn test(&self) -> Vec<String> {
+        match self.op.list("").await {
+            Ok(entries) => {
+                let names: Vec<String> =
+                    entries.into_iter().map(|x| x.name().to_string()).collect();
+                if names.is_empty() {
+                    vec!["<empty list, no error>".to_string()]
+                } else {
+                    names
+                }
+            }
+            Err(e) => vec![format!("ERROR: {e}")],
+        }
     }
 
     pub fn test_asdf(&self) -> Result<Vec<(u64, u64)>, AppError> {
@@ -174,39 +212,5 @@ impl BerylliumCore {
             Ok(res)
         };
         crate::transport::RuntimeFuture::new(fut).await
-    }
-
-    pub async fn get_book(&self, path: String) -> Result<Vec<u8>, AppError> {
-        Ok(self.op.read(&path).await?.to_vec())
-    }
-
-    pub async fn get_presigned_read(
-        &self,
-        path: String,
-        ttl_secs: u64,
-    ) -> Result<String, AppError> {
-        Ok(self
-            .op
-            .presign_read(&path, std::time::Duration::from_secs(ttl_secs))
-            .await?
-            .uri()
-            .to_string())
-    }
-
-    pub async fn stat(&self, path: String) -> Result<ObjectMeta, AppError> {
-        Ok(ObjectMeta::from(&self.op.stat(&path).await?).with_path(path))
-    }
-
-    pub fn get_books_streamer(&self, path: String, recursive: bool) -> ObjectStreamer {
-        ObjectStreamer::new(self.op.clone(), path, recursive)
-    }
-
-    pub fn get_books_meta_streamer(
-        &self,
-        path: String,
-        recursive: bool,
-        include_cover: bool,
-    ) -> EpubScanStreamer {
-        EpubScanStreamer::new(self.op.clone(), path, recursive, include_cover)
     }
 }
