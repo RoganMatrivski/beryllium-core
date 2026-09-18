@@ -20,7 +20,9 @@ pub struct EpubMeta {
 #[boltffi::data]
 #[derive(Debug, Default, Clone)]
 pub struct TocItem {
-    // TODO: Fill as you wish
+    pub title: String,
+    pub href: String,
+    pub children: Vec<TocItem>,
 }
 
 type PendingRead = Pin<Box<dyn Future<Output = opendal::Result<opendal::Buffer>> + Send>>;
@@ -259,13 +261,33 @@ impl EpubReader {
             }
         }
 
+        let mut toc = None;
+        if include_toc {
+            if let Some(toc_href) = extract_toc_href(&opf_xml) {
+                let full_toc_path = resolve_path(&opf_path, &toc_href);
+                if let Some(entry) = archive
+                    .by_name(&full_toc_path)
+                    .or_else(|| archive.by_name(&toc_href))
+                {
+                    if let Ok(bytes) = entry.bytes().await {
+                        if let Ok(content) = String::from_utf8(bytes) {
+                            let parsed = parse_toc(&content);
+                            if !parsed.is_empty() {
+                                toc = Some(parsed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Ok(EpubMeta {
             title,
             author,
             identifier,
             language,
             cover_image,
-            toc: None,
+            toc,
         })
     }
 }
@@ -326,4 +348,373 @@ pub fn extract_tag_content(xml: &str, tag_name: &str) -> Option<String> {
         }
     }
     None
+}
+
+pub fn extract_toc_href(opf_xml: &str) -> Option<String> {
+    for line in opf_xml.lines() {
+        if line.contains("<item") {
+            if let Some(props) = extract_attribute(line, "properties") {
+                if props.split_whitespace().any(|p| p == "nav") {
+                    if let Some(href) = extract_attribute(line, "href") {
+                        return Some(href);
+                    }
+                }
+            }
+        }
+    }
+
+    for line in opf_xml.lines() {
+        if line.contains("<item") {
+            if let Some(media_type) = extract_attribute(line, "media-type") {
+                if media_type == "application/x-dtbncx+xml" {
+                    if let Some(href) = extract_attribute(line, "href") {
+                        return Some(href);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut spine_toc_id = None;
+    for line in opf_xml.lines() {
+        if line.contains("<spine") {
+            if let Some(toc_id) = extract_attribute(line, "toc") {
+                spine_toc_id = Some(toc_id);
+                break;
+            }
+        }
+    }
+
+    if let Some(toc_id) = spine_toc_id {
+        for line in opf_xml.lines() {
+            if line.contains("<item") {
+                if let Some(id) = extract_attribute(line, "id") {
+                    if id == toc_id {
+                        if let Some(href) = extract_attribute(line, "href") {
+                            return Some(href);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for line in opf_xml.lines() {
+        if line.contains("<item") {
+            if let Some(id) = extract_attribute(line, "id") {
+                if id.to_lowercase() == "ncx" {
+                    if let Some(href) = extract_attribute(line, "href") {
+                        return Some(href);
+                    }
+                }
+            }
+            if let Some(href) = extract_attribute(line, "href") {
+                if href.to_lowercase().ends_with(".ncx") {
+                    return Some(href);
+                }
+            }
+        }
+    }
+
+    None
+}
+
+pub fn parse_toc(content: &str) -> Vec<TocItem> {
+    if content.contains("<navPoint")
+        || content.contains("<ncx")
+        || content.contains("http://www.daisy.org/z3986/2005/ncx/")
+    {
+        parse_ncx_toc(content)
+    } else {
+        let items = parse_html_toc(content);
+        if items.is_empty() {
+            parse_ncx_toc(content)
+        } else {
+            items
+        }
+    }
+}
+
+pub fn parse_ncx_toc(xml: &str) -> Vec<TocItem> {
+    let mut roots: Vec<TocItem> = Vec::new();
+    let mut stack: Vec<TocItem> = Vec::new();
+
+    let mut pos = 0;
+    while pos < xml.len() {
+        if let Some(open) = xml[pos..].find('<') {
+            let tag_start = pos + open;
+            if let Some(close) = xml[tag_start..].find('>') {
+                let tag_end = tag_start + close;
+                let tag_str = xml[tag_start + 1..tag_end].trim();
+                let tag_name = tag_str
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('/');
+
+                if tag_name.eq_ignore_ascii_case("navPoint") {
+                    if tag_str.starts_with('/') {
+                        if let Some(item) = stack.pop() {
+                            if let Some(parent) = stack.last_mut() {
+                                parent.children.push(item);
+                            } else {
+                                roots.push(item);
+                            }
+                        }
+                    } else if !tag_str.ends_with('/') {
+                        stack.push(TocItem::default());
+                    }
+                } else if tag_name.eq_ignore_ascii_case("text") && !stack.is_empty() {
+                    if !tag_str.starts_with('/') && !tag_str.ends_with('/') {
+                        let text_start = tag_end + 1;
+                        if let Some(text_close) = xml[text_start..].find("</") {
+                            let text = &xml[text_start..text_start + text_close];
+                            let cleaned = text.trim();
+                            if !cleaned.is_empty() {
+                                if let Some(current) = stack.last_mut() {
+                                    if current.title.is_empty() {
+                                        current.title = cleaned.to_string();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if tag_name.eq_ignore_ascii_case("content") && !stack.is_empty() {
+                    if let Some(src) = extract_attribute(tag_str, "src") {
+                        if let Some(current) = stack.last_mut() {
+                            current.href = src;
+                        }
+                    }
+                }
+
+                pos = tag_end + 1;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    while let Some(item) = stack.pop() {
+        if let Some(parent) = stack.last_mut() {
+            parent.children.push(item);
+        } else {
+            roots.push(item);
+        }
+    }
+
+    roots
+}
+
+pub fn parse_html_toc(html: &str) -> Vec<TocItem> {
+    let mut roots: Vec<TocItem> = Vec::new();
+    let mut stack: Vec<TocItem> = Vec::new();
+
+    let search_area = if let Some(nav_start) = html.find("<nav") {
+        if let Some(nav_end) = html[nav_start..].find("</nav>") {
+            &html[nav_start..nav_start + nav_end + 6]
+        } else {
+            &html[nav_start..]
+        }
+    } else {
+        html
+    };
+
+    let mut pos = 0;
+    while pos < search_area.len() {
+        if let Some(open) = search_area[pos..].find('<') {
+            let tag_start = pos + open;
+            if let Some(close) = search_area[tag_start..].find('>') {
+                let tag_end = tag_start + close;
+                let tag_str = search_area[tag_start + 1..tag_end].trim();
+                let tag_name = tag_str
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('/');
+
+                if tag_name.eq_ignore_ascii_case("li") {
+                    if tag_str.starts_with('/') {
+                        if let Some(item) = stack.pop() {
+                            if !item.title.is_empty()
+                                || !item.href.is_empty()
+                                || !item.children.is_empty()
+                            {
+                                if let Some(parent) = stack.last_mut() {
+                                    parent.children.push(item);
+                                } else {
+                                    roots.push(item);
+                                }
+                            }
+                        }
+                    } else if !tag_str.ends_with('/') {
+                        stack.push(TocItem::default());
+                    }
+                } else if tag_name.eq_ignore_ascii_case("a") && !stack.is_empty() {
+                    if !tag_str.starts_with('/') {
+                        if let Some(href) = extract_attribute(tag_str, "href") {
+                            if let Some(current) = stack.last_mut() {
+                                if current.href.is_empty() {
+                                    current.href = href;
+                                }
+                            }
+                        }
+                        let text_start = tag_end + 1;
+                        if let Some(a_close) = search_area[text_start..].find("</a>") {
+                            let raw_text = &search_area[text_start..text_start + a_close];
+                            let cleaned = strip_html_tags(raw_text);
+                            if !cleaned.is_empty() {
+                                if let Some(current) = stack.last_mut() {
+                                    if current.title.is_empty() {
+                                        current.title = cleaned;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if tag_name.eq_ignore_ascii_case("span") && !stack.is_empty() {
+                    if !tag_str.starts_with('/') {
+                        let text_start = tag_end + 1;
+                        if let Some(span_close) = search_area[text_start..].find("</span>") {
+                            let raw_text = &search_area[text_start..text_start + span_close];
+                            let cleaned = strip_html_tags(raw_text);
+                            if !cleaned.is_empty() {
+                                if let Some(current) = stack.last_mut() {
+                                    if current.title.is_empty() {
+                                        current.title = cleaned;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                pos = tag_end + 1;
+            } else {
+                break;
+            }
+        } else {
+            break;
+        }
+    }
+
+    while let Some(item) = stack.pop() {
+        if !item.title.is_empty() || !item.href.is_empty() || !item.children.is_empty() {
+            if let Some(parent) = stack.last_mut() {
+                parent.children.push(item);
+            } else {
+                roots.push(item);
+            }
+        }
+    }
+
+    roots
+}
+
+pub fn strip_html_tags(s: &str) -> String {
+    let mut result = String::new();
+    let mut in_tag = false;
+    for c in s.chars() {
+        if c == '<' {
+            in_tag = true;
+        } else if c == '>' {
+            in_tag = false;
+        } else if !in_tag {
+            result.push(c);
+        }
+    }
+    result.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_toc_href_epub3() {
+        let opf = r#"
+            <package>
+                <manifest>
+                    <item id="toc" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                </manifest>
+            </package>
+        "#;
+        assert_eq!(extract_toc_href(opf), Some("nav.xhtml".to_string()));
+    }
+
+    #[test]
+    fn test_extract_toc_href_epub2() {
+        let opf = r#"
+            <package>
+                <spine toc="ncx_id"/>
+                <manifest>
+                    <item id="ncx_id" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                </manifest>
+            </package>
+        "#;
+        assert_eq!(extract_toc_href(opf), Some("toc.ncx".to_string()));
+    }
+
+    #[test]
+    fn test_parse_ncx_toc() {
+        let ncx = r#"
+            <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+                <navMap>
+                    <navPoint id="np-1">
+                        <navLabel><text>Chapter 1</text></navLabel>
+                        <content src="chapter1.xhtml"/>
+                        <navPoint id="np-1-1">
+                            <navLabel><text>Section 1.1</text></navLabel>
+                            <content src="chapter1.xhtml#sec1"/>
+                        </navPoint>
+                    </navPoint>
+                    <navPoint id="np-2">
+                        <navLabel><text>Chapter 2</text></navLabel>
+                        <content src="chapter2.xhtml"/>
+                    </navPoint>
+                </navMap>
+            </ncx>
+        "#;
+
+        let toc = parse_toc(ncx);
+        assert_eq!(toc.len(), 2);
+        assert_eq!(toc[0].title, "Chapter 1");
+        assert_eq!(toc[0].href, "chapter1.xhtml");
+        assert_eq!(toc[0].children.len(), 1);
+        assert_eq!(toc[0].children[0].title, "Section 1.1");
+        assert_eq!(toc[0].children[0].href, "chapter1.xhtml#sec1");
+        assert_eq!(toc[1].title, "Chapter 2");
+        assert_eq!(toc[1].href, "chapter2.xhtml");
+    }
+
+    #[test]
+    fn test_parse_html_toc() {
+        let html = r#"
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                <body>
+                    <nav epub:type="toc">
+                        <ol>
+                            <li><a href="chap1.xhtml">Chapter 1</a>
+                                <ol>
+                                    <li><a href="chap1_1.xhtml">Section 1.1</a></li>
+                                </ol>
+                            </li>
+                            <li><a href="chap2.xhtml">Chapter 2</a></li>
+                        </ol>
+                    </nav>
+                </body>
+            </html>
+        "#;
+
+        let toc = parse_toc(html);
+        assert_eq!(toc.len(), 2);
+        assert_eq!(toc[0].title, "Chapter 1");
+        assert_eq!(toc[0].href, "chap1.xhtml");
+        assert_eq!(toc[0].children.len(), 1);
+        assert_eq!(toc[0].children[0].title, "Section 1.1");
+        assert_eq!(toc[0].children[0].href, "chap1_1.xhtml");
+        assert_eq!(toc[1].title, "Chapter 2");
+        assert_eq!(toc[1].href, "chap2.xhtml");
+    }
 }
