@@ -8,7 +8,7 @@ use crate::epub;
 use crate::streams::ObjectMeta;
 
 pub struct EpubScanStreamer {
-    scan_count_producer: Arc<StreamProducer<usize>>,
+    scan_count_subscription: Arc<EventSubscription<usize>>,
     objects: Arc<Mutex<Vec<ObjectMeta>>>,
     op: opendal::Operator,
     include_cover: bool,
@@ -23,8 +23,8 @@ impl EpubScanStreamer {
         include_cover: bool,
         include_toc: bool,
     ) -> Self {
-        let scan_count_producer = Arc::new(StreamProducer::new(4096));
-        let producer_clone = scan_count_producer.clone();
+        let scan_count_subscription = Arc::new(EventSubscription::new(4096));
+        let subscription_clone = scan_count_subscription.clone();
         let path = path.to_string();
         let objects: Arc<Mutex<Vec<ObjectMeta>>> = Arc::new(Mutex::new(vec![]));
         let objects_clone = objects.clone();
@@ -36,7 +36,10 @@ impl EpubScanStreamer {
                 use futures_util::TryStreamExt;
                 let mut lister = match op.clone().lister_with(&path).recursive(recursive).await {
                     Ok(l) => l,
-                    Err(_) => return,
+                    Err(_) => {
+                        subscription_clone.unsubscribe();
+                        return;
+                    }
                 };
 
                 let mut count = 0;
@@ -49,16 +52,17 @@ impl EpubScanStreamer {
 
                         objvec.push(meta);
                         count += 1;
-                        producer_clone.push(count);
+                        subscription_clone.push_event(count);
                     }
                 }
 
                 objects_clone.lock().await.extend(objvec);
+                subscription_clone.unsubscribe();
             });
         });
 
         Self {
-            scan_count_producer,
+            scan_count_subscription,
             op: op_clone,
             objects,
             include_cover,
@@ -71,7 +75,7 @@ impl EpubScanStreamer {
 impl EpubScanStreamer {
     #[ffi_stream(item = usize)]
     pub fn get_count_streaming(&self) -> Arc<EventSubscription<usize>> {
-        self.scan_count_producer.subscribe()
+        Arc::clone(&self.scan_count_subscription)
     }
 
     pub fn get_epub_streamer(&self) -> EpubStreamer {
@@ -85,7 +89,7 @@ impl EpubScanStreamer {
 }
 
 pub struct EpubStreamer {
-    books_producer: Arc<StreamProducer<(ObjectMeta, epub::EpubMeta)>>,
+    books_subscription: Arc<EventSubscription<(ObjectMeta, epub::EpubMeta)>>,
 }
 
 impl EpubStreamer {
@@ -95,8 +99,8 @@ impl EpubStreamer {
         include_cover: bool,
         include_toc: bool,
     ) -> Self {
-        let books_producer = Arc::new(StreamProducer::new(4096));
-        let producer_clone = Arc::clone(&books_producer);
+        let books_subscription = Arc::new(EventSubscription::new(4096));
+        let subscription_clone = Arc::clone(&books_subscription);
 
         std::thread::spawn(move || {
             let rt = crate::transport::get_tokio_runtime();
@@ -122,13 +126,14 @@ impl EpubStreamer {
 
                 while let Some(res) = join_set.join_next().await {
                     if let Ok(item) = res {
-                        producer_clone.push(item);
+                        subscription_clone.push_event(item);
                     }
                 }
+                subscription_clone.unsubscribe();
             });
         });
 
-        Self { books_producer }
+        Self { books_subscription }
     }
 }
 
@@ -136,6 +141,6 @@ impl EpubStreamer {
 impl EpubStreamer {
     #[ffi_stream(item = (ObjectMeta, epub::EpubMeta))]
     pub fn get_streaming(&self) -> Arc<EventSubscription<(ObjectMeta, epub::EpubMeta)>> {
-        self.books_producer.subscribe()
+        Arc::clone(&self.books_subscription)
     }
 }
