@@ -102,8 +102,11 @@ impl BerylliumCore {
         &self,
         path: String,
         include_cover: bool,
+        include_toc: bool,
     ) -> Result<epub::EpubMeta, AppError> {
-        Ok(epub::read_epub_metadata_with_options(self.op.clone(), &path, include_cover).await?)
+        Ok(epub::EpubReader::new(self.op.clone())
+            .read_epub_metadata_with_options(&path, include_cover, include_toc)
+            .await?)
     }
 
     pub async fn get_book(&self, path: String) -> Result<Vec<u8>, AppError> {
@@ -151,8 +154,9 @@ impl BerylliumCore {
         path: String,
         recursive: bool,
         include_cover: bool,
+        include_toc: bool,
     ) -> EpubScanStreamer {
-        EpubScanStreamer::new(self.op.clone(), path, recursive, include_cover)
+        EpubScanStreamer::new(self.op.clone(), path, recursive, include_cover, include_toc)
     }
 }
 
@@ -193,7 +197,7 @@ impl BerylliumCore {
                 joinset.spawn(async move {
                     let start = base.elapsed().as_millis() as u64;
 
-                    let result = newself.get_book_metadata(path, false).await;
+                    let result = newself.get_book_metadata(path, false, false).await;
 
                     let end = base.elapsed().as_millis() as u64;
 

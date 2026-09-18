@@ -36,7 +36,9 @@ pub async fn _main() -> eyre::Result<()> {
             continue;
         }
         eprintln!("PATH: {}", entry.path());
-        beryllium_core::epub::read_epub_metadata(op.clone(), entry.path()).await?;
+        beryllium_core::epub::EpubReader::new(op.clone())
+            .read_epub_metadata(entry.path())
+            .await?;
     }
 
     // println!("Initialized OpenDAL B2 Operator with UreqTransport!");

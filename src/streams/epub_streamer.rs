@@ -11,7 +11,8 @@ pub struct EpubScanStreamer {
     scan_count_producer: Arc<StreamProducer<usize>>,
     objects: Arc<Mutex<Vec<ObjectMeta>>>,
     op: opendal::Operator,
-    with_cover_image: bool,
+    include_cover: bool,
+    include_toc: bool,
 }
 
 impl EpubScanStreamer {
@@ -19,7 +20,8 @@ impl EpubScanStreamer {
         op: opendal::Operator,
         path: impl ToString,
         recursive: bool,
-        with_cover_image: bool,
+        include_cover: bool,
+        include_toc: bool,
     ) -> Self {
         let scan_count_producer = Arc::new(StreamProducer::new(4096));
         let producer_clone = scan_count_producer.clone();
@@ -59,7 +61,8 @@ impl EpubScanStreamer {
             scan_count_producer,
             op: op_clone,
             objects,
-            with_cover_image,
+            include_cover,
+            include_toc,
         }
     }
 }
@@ -75,7 +78,8 @@ impl EpubScanStreamer {
         EpubStreamer::new(
             self.op.clone(),
             self.objects.blocking_lock().clone(),
-            self.with_cover_image,
+            self.include_cover,
+            self.include_toc,
         )
     }
 }
@@ -88,7 +92,8 @@ impl EpubStreamer {
     pub fn new(
         op: opendal::Operator,
         object_list: Vec<ObjectMeta>,
-        with_cover_image: bool,
+        include_cover: bool,
+        include_toc: bool,
     ) -> Self {
         let books_producer = Arc::new(StreamProducer::new(4096));
         let producer_clone = Arc::clone(&books_producer);
@@ -107,13 +112,10 @@ impl EpubStreamer {
 
                     join_set.spawn(async move {
                         let _permit = sem_clone.acquire().await.expect("semaphore acquire");
-                        let bookmeta = epub::read_epub_metadata_with_options(
-                            op_clone,
-                            &meta.path,
-                            with_cover_image,
-                        )
-                        .await
-                        .expect("Failed to get meta");
+                        let bookmeta = epub::EpubReader::new(op_clone)
+                            .read_epub_metadata_with_options(&meta.path, include_cover, include_toc)
+                            .await
+                            .expect("Failed to get meta");
                         (meta, bookmeta)
                     });
                 }

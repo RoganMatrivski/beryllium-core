@@ -23,7 +23,8 @@ async fn test_async_epub_reading_with_opendal() {
         .await
         .expect("write epub into opendal");
 
-    let meta = beryllium_core::epub::read_epub_metadata(op.clone(), "huge.epub")
+    let meta = beryllium_core::epub::EpubReader::new(op.clone())
+        .read_epub_metadata("huge.epub")
         .await
         .expect("read epub metadata async");
 

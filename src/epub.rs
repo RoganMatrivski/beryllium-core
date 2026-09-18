@@ -14,6 +14,13 @@ pub struct EpubMeta {
     pub identifier: Option<String>,
     pub language: Option<String>,
     pub cover_image: Option<Vec<u8>>,
+    pub toc: Option<Vec<TocItem>>,
+}
+
+#[boltffi::data]
+#[derive(Debug, Default, Clone)]
+pub struct TocItem {
+    // TODO: Fill as you wish
 }
 
 type PendingRead = Pin<Box<dyn Future<Output = opendal::Result<opendal::Buffer>> + Send>>;
@@ -131,123 +138,136 @@ impl HasCursor for OpendalCursor {
     }
 }
 
-pub async fn read_epub_metadata(op: opendal::Operator, path: &str) -> eyre::Result<EpubMeta> {
-    read_epub_metadata_with_options(op, path, true).await
+pub struct EpubReader {
+    pub op: opendal::Operator,
 }
 
-pub async fn read_epub_metadata_with_options(
-    op: opendal::Operator,
-    path: &str,
-    include_cover: bool,
-) -> eyre::Result<EpubMeta> {
-    let meta = op.stat(path).await?;
-    let size = meta.content_length();
+impl EpubReader {
+    pub fn new(op: opendal::Operator) -> Self {
+        Self { op }
+    }
 
-    let cursor = OpendalCursor {
-        op,
-        path: path.to_string(),
-        offset: 0,
-        size,
-    };
+    pub async fn read_epub_metadata(&self, path: &str) -> eyre::Result<EpubMeta> {
+        self.read_epub_metadata_with_options(path, true, true).await
+    }
 
-    let archive = cursor.read_zip_with_size(size).await?;
+    pub async fn read_epub_metadata_with_options(
+        &self,
+        path: &str,
+        include_cover: bool,
+        include_toc: bool,
+    ) -> eyre::Result<EpubMeta> {
+        let op = self.op.clone();
+        let meta = op.stat(path).await?;
+        let size = meta.content_length();
 
-    let container_entry = archive
-        .by_name("META-INF/container.xml")
-        .ok_or_else(|| eyre::eyre!("META-INF/container.xml not found"))?;
+        let cursor = OpendalCursor {
+            op,
+            path: path.to_string(),
+            offset: 0,
+            size,
+        };
 
-    let container_bytes = container_entry.bytes().await?;
-    let container_xml = String::from_utf8(container_bytes)?;
+        let archive = cursor.read_zip_with_size(size).await?;
 
-    let opf_path = extract_opf_path(&container_xml)
-        .ok_or_else(|| eyre::eyre!("failed to extract OPF path from container.xml"))?;
+        let container_entry = archive
+            .by_name("META-INF/container.xml")
+            .ok_or_else(|| eyre::eyre!("META-INF/container.xml not found"))?;
 
-    let opf_entry = archive
-        .by_name(&opf_path)
-        .ok_or_else(|| eyre::eyre!("OPF file not found in zip: {}", opf_path))?;
+        let container_bytes = container_entry.bytes().await?;
+        let container_xml = String::from_utf8(container_bytes)?;
 
-    let opf_bytes = opf_entry.bytes().await?;
-    let opf_xml = String::from_utf8(opf_bytes)?;
+        let opf_path = extract_opf_path(&container_xml)
+            .ok_or_else(|| eyre::eyre!("failed to extract OPF path from container.xml"))?;
 
-    let title = extract_tag_content(&opf_xml, "dc:title");
-    let author = extract_tag_content(&opf_xml, "dc:creator");
-    let identifier = extract_tag_content(&opf_xml, "dc:identifier");
-    let language = extract_tag_content(&opf_xml, "dc:language");
+        let opf_entry = archive
+            .by_name(&opf_path)
+            .ok_or_else(|| eyre::eyre!("OPF file not found in zip: {}", opf_path))?;
 
-    let mut cover_image = None;
-    if include_cover {
-        let mut cover_href = None;
+        let opf_bytes = opf_entry.bytes().await?;
+        let opf_xml = String::from_utf8(opf_bytes)?;
 
-        for line in opf_xml.lines() {
-            if line.contains("<item") && line.contains("cover-image") {
-                if let Some(href) = extract_attribute(line, "href") {
-                    cover_href = Some(href);
-                    break;
-                }
-            }
-        }
+        let title = extract_tag_content(&opf_xml, "dc:title");
+        let author = extract_tag_content(&opf_xml, "dc:creator");
+        let identifier = extract_tag_content(&opf_xml, "dc:identifier");
+        let language = extract_tag_content(&opf_xml, "dc:language");
 
-        if cover_href.is_none() {
-            let mut cover_id = None;
+        let mut cover_image = None;
+        if include_cover {
+            let mut cover_href = None;
+
             for line in opf_xml.lines() {
-                if line.contains("<meta")
-                    && (line.contains("name=\"cover\"") || line.contains("name='cover'"))
-                {
-                    if let Some(content) = extract_attribute(line, "content") {
-                        cover_id = Some(content);
+                if line.contains("<item") && line.contains("cover-image") {
+                    if let Some(href) = extract_attribute(line, "href") {
+                        cover_href = Some(href);
                         break;
                     }
                 }
             }
-            if let Some(id) = cover_id {
+
+            if cover_href.is_none() {
+                let mut cover_id = None;
                 for line in opf_xml.lines() {
-                    if line.contains("<item")
-                        && (line.contains(&format!("id=\"{}\"", id))
-                            || line.contains(&format!("id='{}'", id)))
+                    if line.contains("<meta")
+                        && (line.contains("name=\"cover\"") || line.contains("name='cover'"))
                     {
-                        if let Some(href) = extract_attribute(line, "href") {
-                            cover_href = Some(href);
+                        if let Some(content) = extract_attribute(line, "content") {
+                            cover_id = Some(content);
                             break;
                         }
                     }
                 }
+                if let Some(id) = cover_id {
+                    for line in opf_xml.lines() {
+                        if line.contains("<item")
+                            && (line.contains(&format!("id=\"{}\"", id))
+                                || line.contains(&format!("id='{}'", id)))
+                        {
+                            if let Some(href) = extract_attribute(line, "href") {
+                                cover_href = Some(href);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
-        }
 
-        if cover_href.is_none() {
-            for entry in archive.entries() {
-                let name = &entry.name;
-                let lower = name.to_lowercase();
-                if (lower.contains("cover") || lower.contains("title"))
-                    && (lower.ends_with(".jpg")
-                        || lower.ends_with(".jpeg")
-                        || lower.ends_with(".png"))
+            if cover_href.is_none() {
+                for entry in archive.entries() {
+                    let name = &entry.name;
+                    let lower = name.to_lowercase();
+                    if (lower.contains("cover") || lower.contains("title"))
+                        && (lower.ends_with(".jpg")
+                            || lower.ends_with(".jpeg")
+                            || lower.ends_with(".png"))
+                    {
+                        cover_href = Some(name.clone());
+                        break;
+                    }
+                }
+            }
+
+            if let Some(href) = cover_href {
+                let full_cover_path = resolve_path(&opf_path, &href);
+                if let Some(entry) = archive
+                    .by_name(&full_cover_path)
+                    .or_else(|| archive.by_name(&href))
                 {
-                    cover_href = Some(name.clone());
-                    break;
+                    let bytes = entry.bytes().await?;
+                    cover_image = Some(bytes);
                 }
             }
         }
 
-        if let Some(href) = cover_href {
-            let full_cover_path = resolve_path(&opf_path, &href);
-            if let Some(entry) = archive
-                .by_name(&full_cover_path)
-                .or_else(|| archive.by_name(&href))
-            {
-                let bytes = entry.bytes().await?;
-                cover_image = Some(bytes);
-            }
-        }
+        Ok(EpubMeta {
+            title,
+            author,
+            identifier,
+            language,
+            cover_image,
+            toc: None,
+        })
     }
-
-    Ok(EpubMeta {
-        title,
-        author,
-        identifier,
-        language,
-        cover_image,
-    })
 }
 
 pub fn resolve_path(base: &str, relative: &str) -> String {
