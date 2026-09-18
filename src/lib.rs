@@ -37,15 +37,6 @@ pub struct BerylliumCore {
     op: opendal::Operator,
 }
 
-fn register_schema() {
-    use opendal::services::*;
-
-    let registry = opendal::OperatorRegistry::get();
-
-    register_b2_service(&registry);
-    register_memory_service(&registry);
-}
-
 impl BerylliumCore {
     pub fn from_op(op: opendal::Operator) -> Self {
         Self { op }
@@ -78,8 +69,6 @@ impl BerylliumCore {
         ReqwestTransport::install_default();
 
         use opendal::HttpTransporter;
-
-        register_schema();
 
         let transport = ReqwestTransport::new();
         let op = Operator::via_iter(&scheme, cfg).unwrap().with_context(
@@ -130,7 +119,7 @@ impl BerylliumCore {
         Ok(ObjectMeta::from(&self.op.stat(&path).await?).with_path(path))
     }
 
-    pub fn get_supported_storage_backends() -> Vec<String> {
+    pub fn get_supported_storage_backends(&self) -> Vec<String> {
         opendal::OperatorRegistry::get()
             .schemes()
             .into_iter()
@@ -178,7 +167,7 @@ impl BerylliumCore {
         }
     }
 
-    pub fn test_asdf(&self) -> Result<Vec<(u64, u64)>, AppError> {
+    pub fn test_asdfa(&self) -> Result<Vec<(u64, u64)>, AppError> {
         let base = std::time::Instant::now();
 
         let rt = tokio::runtime::Builder::new_multi_thread()
