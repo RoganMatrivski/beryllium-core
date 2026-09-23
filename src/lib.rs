@@ -60,7 +60,7 @@ impl BerylliumCore {
                 ),
                 ("bucket".to_string(), "RGMT-Books".into()),
                 ("bucket_id".to_string(), "XXXXXXXXXXXXXXXXXXXXXXXX".into()),
-                ("root".to_string(), "lightnovels/".into()),
+                ("root".to_string(), "lightnovels/".into()), // testbooks/
             ]),
         )
     }

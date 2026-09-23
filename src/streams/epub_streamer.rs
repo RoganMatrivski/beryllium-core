@@ -78,10 +78,11 @@ impl EpubScanStreamer {
         Arc::clone(&self.scan_count_subscription)
     }
 
-    pub fn get_epub_streamer(&self) -> EpubStreamer {
+    pub fn get_epub_streamer(&self, max_concurrency: Option<usize>) -> EpubStreamer {
         EpubStreamer::new(
             self.op.clone(),
             self.objects.blocking_lock().clone(),
+            max_concurrency.unwrap_or(16),
             self.include_cover,
             self.include_toc,
         )
@@ -89,13 +90,14 @@ impl EpubScanStreamer {
 }
 
 pub struct EpubStreamer {
-    books_subscription: Arc<EventSubscription<(ObjectMeta, epub::EpubMeta)>>,
+    books_subscription: Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), String>>>,
 }
 
 impl EpubStreamer {
     pub fn new(
         op: opendal::Operator,
         object_list: Vec<ObjectMeta>,
+        semaphore_count: usize,
         include_cover: bool,
         include_toc: bool,
     ) -> Self {
@@ -107,7 +109,7 @@ impl EpubStreamer {
             rt.block_on(async {
                 let op = op.clone();
                 let mut join_set = tokio::task::JoinSet::new();
-                let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(4));
+                let semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(semaphore_count));
 
                 for obj in object_list {
                     let meta = obj;
@@ -118,15 +120,24 @@ impl EpubStreamer {
                         let _permit = sem_clone.acquire().await.expect("semaphore acquire");
                         let bookmeta = epub::EpubReader::new(op_clone)
                             .read_epub_metadata_with_options(&meta.path, include_cover, include_toc)
-                            .await
-                            .expect("Failed to get meta");
+                            .await;
                         (meta, bookmeta)
                     });
                 }
 
                 while let Some(res) = join_set.join_next().await {
                     if let Ok(item) = res {
-                        subscription_clone.push_event(item);
+                        match item.1 {
+                            Ok(val) => {
+                                subscription_clone.push_event(Ok((item.0, val)));
+                            }
+                            Err(e) => {
+                                let path = &item.0.path;
+                                subscription_clone.push_event(Err(format!(
+                                    "Failed to get EPUB metadata for [{path}]: {e}"
+                                )));
+                            }
+                        }
                     }
                 }
                 subscription_clone.unsubscribe();
@@ -139,8 +150,10 @@ impl EpubStreamer {
 
 #[export]
 impl EpubStreamer {
-    #[ffi_stream(item = (ObjectMeta, epub::EpubMeta))]
-    pub fn get_streaming(&self) -> Arc<EventSubscription<(ObjectMeta, epub::EpubMeta)>> {
+    #[ffi_stream(item = Result<(ObjectMeta, epub::EpubMeta), String>)]
+    pub fn get_streaming(
+        &self,
+    ) -> Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), String>>> {
         Arc::clone(&self.books_subscription)
     }
 }
