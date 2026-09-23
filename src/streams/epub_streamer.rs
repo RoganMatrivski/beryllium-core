@@ -4,6 +4,7 @@ use tokio::sync::Mutex;
 use std::sync::Arc;
 
 use crate::epub;
+use crate::error::Error;
 
 use crate::streams::ObjectMeta;
 
@@ -90,7 +91,7 @@ impl EpubScanStreamer {
 }
 
 pub struct EpubStreamer {
-    books_subscription: Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), String>>>,
+    books_subscription: Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), Error>>>,
 }
 
 impl EpubStreamer {
@@ -117,25 +118,33 @@ impl EpubStreamer {
                     let sem_clone = Arc::clone(&semaphore);
 
                     join_set.spawn(async move {
-                        let _permit = sem_clone.acquire().await.expect("semaphore acquire");
+                        let _permit = sem_clone.acquire().await?;
+
                         let bookmeta = epub::EpubReader::new(op_clone)
                             .read_epub_metadata_with_options(&meta.path, include_cover, include_toc)
                             .await;
-                        (meta, bookmeta)
+
+                        eyre::Ok((meta, bookmeta))
                     });
                 }
 
                 while let Some(res) = join_set.join_next().await {
+                    let Ok(res) = res else {
+                        subscription_clone.push_event(Err(Error::SemaphoreAcquire));
+                        continue;
+                    };
+
                     if let Ok(item) = res {
                         match item.1 {
                             Ok(val) => {
                                 subscription_clone.push_event(Ok((item.0, val)));
                             }
                             Err(e) => {
-                                let path = &item.0.path;
-                                subscription_clone.push_event(Err(format!(
-                                    "Failed to get EPUB metadata for [{path}]: {e}"
-                                )));
+                                let path = item.0.path.clone();
+                                subscription_clone.push_event(Err(Error::Epub {
+                                    path,
+                                    message: e.to_string(),
+                                }));
                             }
                         }
                     }
@@ -150,10 +159,10 @@ impl EpubStreamer {
 
 #[export]
 impl EpubStreamer {
-    #[ffi_stream(item = Result<(ObjectMeta, epub::EpubMeta), String>)]
+    #[ffi_stream(item = Result<(ObjectMeta, epub::EpubMeta), Error>)]
     pub fn get_streaming(
         &self,
-    ) -> Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), String>>> {
+    ) -> Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), Error>>> {
         Arc::clone(&self.books_subscription)
     }
 }

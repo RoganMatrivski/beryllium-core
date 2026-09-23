@@ -2,6 +2,8 @@ use boltffi::*;
 use opendal::{OperationContext, Operator};
 use std::collections::HashMap;
 
+use crate::error::Error;
+
 use crate::{
     debug_err::DebugAppError,
     streams::{ObjectMeta, ObjectStreamer, epub_streamer::EpubScanStreamer},
@@ -58,7 +60,7 @@ impl BerylliumCore {
         Self { op }
     }
 
-    pub async fn get_books(&self) -> Result<Vec<ObjectMeta>, DebugAppError> {
+    pub async fn get_books(&self) -> Result<Vec<ObjectMeta>, Error> {
         let res = self.op.list_with("").recursive(true).await?;
         Ok(res
             .into_iter()
@@ -72,21 +74,17 @@ impl BerylliumCore {
         path: String,
         include_cover: bool,
         include_toc: bool,
-    ) -> Result<epub::EpubMeta, DebugAppError> {
+    ) -> Result<epub::EpubMeta, Error> {
         Ok(epub::EpubReader::new(self.op.clone())
             .read_epub_metadata_with_options(&path, include_cover, include_toc)
             .await?)
     }
 
-    pub async fn get_book(&self, path: String) -> Result<Vec<u8>, DebugAppError> {
+    pub async fn get_book(&self, path: String) -> Result<Vec<u8>, Error> {
         Ok(self.op.read(&path).await?.to_vec())
     }
 
-    pub async fn get_presigned_read(
-        &self,
-        path: String,
-        ttl_secs: u64,
-    ) -> Result<String, DebugAppError> {
+    pub async fn get_presigned_read(&self, path: String, ttl_secs: u64) -> Result<String, Error> {
         Ok(self
             .op
             .presign_read(&path, std::time::Duration::from_secs(ttl_secs))
@@ -95,7 +93,7 @@ impl BerylliumCore {
             .to_string())
     }
 
-    pub async fn stat(&self, path: String) -> Result<ObjectMeta, DebugAppError> {
+    pub async fn stat(&self, path: String) -> Result<ObjectMeta, Error> {
         Ok(ObjectMeta::from(&self.op.stat(&path).await?).with_path(path))
     }
 
@@ -106,11 +104,11 @@ impl BerylliumCore {
             .collect()
     }
 
-    pub async fn delete(&self, path: String) -> Result<(), DebugAppError> {
+    pub async fn delete(&self, path: String) -> Result<(), Error> {
         Ok(self.op.delete(&path).await?)
     }
 
-    pub async fn rename(&self, from: String, to: String) -> Result<(), DebugAppError> {
+    pub async fn rename(&self, from: String, to: String) -> Result<(), Error> {
         Ok(self.op.rename(&from, &to).await?)
     }
 
