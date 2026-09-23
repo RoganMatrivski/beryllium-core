@@ -3,35 +3,16 @@ use opendal::{OperationContext, Operator};
 use std::collections::HashMap;
 
 use crate::{
+    debug_err::DebugAppError,
     streams::{ObjectMeta, ObjectStreamer, epub_streamer::EpubScanStreamer},
     transport::ReqwestTransport,
 };
 
+pub mod debug_err;
 pub mod epub;
+pub mod error;
 pub mod streams;
 pub mod transport;
-
-#[error]
-#[derive(Debug)]
-pub struct AppError {
-    pub message: String,
-}
-
-impl std::fmt::Display for AppError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.message)
-    }
-}
-
-impl From<eyre::Report> for AppError {
-    fn from(e: eyre::Report) -> Self {
-        AppError {
-            message: e.to_string(),
-        }
-    }
-}
-
-pub type AppResult<T> = Result<T, AppError>;
 
 pub struct BerylliumCore {
     op: opendal::Operator,
@@ -44,7 +25,6 @@ impl BerylliumCore {
 }
 
 #[export]
-#[beryllium_core_derive::wrap_err_impl]
 impl BerylliumCore {
     pub fn new_test() -> Self {
         Self::new(
@@ -78,7 +58,7 @@ impl BerylliumCore {
         Self { op }
     }
 
-    pub async fn get_books(&self) -> Result<Vec<ObjectMeta>, AppError> {
+    pub async fn get_books(&self) -> Result<Vec<ObjectMeta>, DebugAppError> {
         let res = self.op.list_with("").recursive(true).await?;
         Ok(res
             .into_iter()
@@ -92,13 +72,13 @@ impl BerylliumCore {
         path: String,
         include_cover: bool,
         include_toc: bool,
-    ) -> Result<epub::EpubMeta, AppError> {
+    ) -> Result<epub::EpubMeta, DebugAppError> {
         Ok(epub::EpubReader::new(self.op.clone())
             .read_epub_metadata_with_options(&path, include_cover, include_toc)
             .await?)
     }
 
-    pub async fn get_book(&self, path: String) -> Result<Vec<u8>, AppError> {
+    pub async fn get_book(&self, path: String) -> Result<Vec<u8>, DebugAppError> {
         Ok(self.op.read(&path).await?.to_vec())
     }
 
@@ -106,7 +86,7 @@ impl BerylliumCore {
         &self,
         path: String,
         ttl_secs: u64,
-    ) -> Result<String, AppError> {
+    ) -> Result<String, DebugAppError> {
         Ok(self
             .op
             .presign_read(&path, std::time::Duration::from_secs(ttl_secs))
@@ -115,7 +95,7 @@ impl BerylliumCore {
             .to_string())
     }
 
-    pub async fn stat(&self, path: String) -> Result<ObjectMeta, AppError> {
+    pub async fn stat(&self, path: String) -> Result<ObjectMeta, DebugAppError> {
         Ok(ObjectMeta::from(&self.op.stat(&path).await?).with_path(path))
     }
 
@@ -126,11 +106,11 @@ impl BerylliumCore {
             .collect()
     }
 
-    pub async fn delete(&self, path: String) -> Result<(), AppError> {
+    pub async fn delete(&self, path: String) -> Result<(), DebugAppError> {
         Ok(self.op.delete(&path).await?)
     }
 
-    pub async fn rename(&self, from: String, to: String) -> Result<(), AppError> {
+    pub async fn rename(&self, from: String, to: String) -> Result<(), DebugAppError> {
         Ok(self.op.rename(&from, &to).await?)
     }
 
@@ -167,7 +147,7 @@ impl BerylliumCore {
         }
     }
 
-    pub fn test_asdfa(&self) -> Result<Vec<(u64, u64)>, AppError> {
+    pub fn test_asdfa(&self) -> Result<Vec<(u64, u64)>, DebugAppError> {
         let base = std::time::Instant::now();
 
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -208,7 +188,7 @@ impl BerylliumCore {
         })
     }
 
-    pub async fn test_reqwest(&self) -> Result<String, AppError> {
+    pub async fn test_reqwest(&self) -> Result<String, DebugAppError> {
         let fut = async {
             let client = reqwest::Client::new();
             let res = client

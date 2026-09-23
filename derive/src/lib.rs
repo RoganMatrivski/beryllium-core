@@ -6,14 +6,14 @@ use syn::{
 };
 
 /// Apply to an `impl` block. Any method whose declared return type is
-/// **literally written as** `Result<T, AppError>` gets its body rewritten
+/// **literally written as** `Result<T, DebugAppError>` gets its body rewritten
 /// to run as `eyre::Result<T>` internally (so the body keeps using eyre's
 /// ergonomic `?` against any `impl Into<eyre::Report>` error) and convert
-/// to `AppError` once at the end, automatically.
+/// to `DebugAppError` once at the end, automatically.
 ///
 /// IMPORTANT: unlike earlier versions of this macro, the method's
 /// *signature* is left completely untouched — it must already say
-/// `Result<T, AppError>` in source, spelled out in full. BoltFFI's
+/// `Result<T, DebugAppError>` in source, spelled out in full. BoltFFI's
 /// `#[export]`/`#[data]`/`#[error]` attributes trigger a crate-wide source
 /// scan (`boltffi_bindgen::scan`) that re-parses your `.rs` files as raw
 /// text to build its IR, using plain `syn`-level pattern matching (no type
@@ -23,13 +23,13 @@ use syn::{
 ///      `AppResult<T>`) passes `cargo expand` but still fails BoltFFI's
 ///      scan, because the scan reads the pre-expansion source on disk.
 ///   2. The scan also doesn't resolve type aliases — `AppResult<T>` (a
-///      `pub type AppResult<T> = Result<T, AppError>` alias) is *also*
+///      `pub type AppResult<T> = Result<T, DebugAppError>` alias) is *also*
 ///      rejected, because the scanner is just looking for the literal
 ///      path segment `Result` with a second generic arg it recognizes.
-/// So the signature must spell out `Result<T, AppError>` verbatim; this
+/// So the signature must spell out `Result<T, DebugAppError>` verbatim; this
 /// macro only saves you from hand-writing `.map_err` in every body.
 ///
-/// Methods whose return type isn't literally `Result<T, AppError>` are
+/// Methods whose return type isn't literally `Result<T, DebugAppError>` are
 /// left completely untouched.
 ///
 /// Implementation note: the original body is moved verbatim into a closure
@@ -52,11 +52,11 @@ pub fn wrap_err_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 
 fn rewrite_method(method: &mut ImplItemFn) {
     let Some(inner_ok_ty) = extract_result_app_error_ok_type(&method.sig.output) else {
-        return; // not a `Result<T, AppError>` fn — leave it exactly as written
+        return; // not a `Result<T, DebugAppError>` fn — leave it exactly as written
     };
 
     // NOTE: signature is intentionally NOT touched here. It must already
-    // read `-> Result<T, AppError>` in source, spelled out (not via the
+    // read `-> Result<T, DebugAppError>` in source, spelled out (not via the
     // `AppResult` alias), for BoltFFI's scanner to accept it.
     let is_async = method.sig.asyncness.is_some();
 
@@ -65,24 +65,24 @@ fn rewrite_method(method: &mut ImplItemFn) {
     let new_block: syn::Block = if is_async {
         syn::parse_quote! {{
             let __result: eyre::Result<#inner_ok_ty> = async #original_body.await;
-            __result.map_err(|e: eyre::Report| AppError { message: e.to_string() })
+            __result.map_err(|e: eyre::Report| DebugAppError { message: e.to_string() })
         }}
     } else {
         syn::parse_quote! {{
             let __result: eyre::Result<#inner_ok_ty> = (move || #original_body)();
-            __result.map_err(|e: eyre::Report| AppError { message: e.to_string() })
+            __result.map_err(|e: eyre::Report| DebugAppError { message: e.to_string() })
         }}
     };
 
     method.block = new_block;
 }
 
-/// Recognizes a return type literally written as `Result<T, AppError>`
-/// (two generic args, second one exactly `AppError`). Returns the inner
+/// Recognizes a return type literally written as `Result<T, DebugAppError>`
+/// (two generic args, second one exactly `DebugAppError`). Returns the inner
 /// `T` if matched. Deliberately does NOT accept `eyre::Result<T>`,
 /// `Result<T, eyre::Report>`, or the `AppResult<T>` alias — see the
 /// module doc comment on `wrap_err_impl` for why the signature must
-/// spell out `Result<T, AppError>` verbatim.
+/// spell out `Result<T, DebugAppError>` verbatim.
 fn extract_result_app_error_ok_type(output: &ReturnType) -> Option<Type> {
     let ReturnType::Type(_, ty) = output else {
         return None;
@@ -104,7 +104,7 @@ fn extract_result_app_error_ok_type(output: &ReturnType) -> Option<Type> {
         return None;
     };
 
-    // Must have exactly a second generic arg, and it must be `AppError`.
+    // Must have exactly a second generic arg, and it must be `DebugAppError`.
     let Some(GenericArgument::Type(err_ty)) = generics.next() else {
         return None;
     };
@@ -126,6 +126,6 @@ fn type_is_app_error(ty: &Type) -> bool {
             .last()
             .map(|s| s.ident.to_string())
             .as_deref(),
-        Some("AppError")
+        Some("DebugAppError")
     )
 }
