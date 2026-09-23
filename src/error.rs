@@ -16,8 +16,8 @@ pub enum Error {
     #[error("Task execution failed (join error): {0}")]
     TaskJoin(String),
 
-    #[error("Failed to process EPUB at [{path}]: {message}")]
-    Epub { path: String, message: String },
+    #[error("Failed to process EPUB at [{path}]: {error_message}")]
+    Epub { path: String, error_message: String },
 
     #[error("Configuration or initialization error: {0}")]
     Config(String),

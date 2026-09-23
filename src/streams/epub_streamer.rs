@@ -143,7 +143,7 @@ impl EpubStreamer {
                                 let path = item.0.path.clone();
                                 subscription_clone.push_event(Err(Error::Epub {
                                     path,
-                                    message: e.to_string(),
+                                    error_message: e.to_string(),
                                 }));
                             }
                         }
