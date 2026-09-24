@@ -8,6 +8,10 @@ pub async fn _main() -> eyre::Result<()> {
 
     core.check().await?;
 
+    for x in core.test_etag().await.unwrap() {
+        dbg!(x);
+    }
+
     Ok(())
 }
 

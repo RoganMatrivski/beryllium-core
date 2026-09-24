@@ -7,7 +7,7 @@ use crate::error::Error;
 use crate::{
     debug_err::DebugAppError,
     streams::{ObjectMeta, ObjectStreamer, epub_streamer::EpubScanStreamer},
-    transport::ReqwestTransport,
+    transport::{FfiTransportAdapter, PlatformHttpTransport, ReqwestTransport},
 };
 
 pub mod debug_err;
@@ -55,6 +55,21 @@ impl BerylliumCore {
         let transport = ReqwestTransport::new();
         let op = Operator::via_iter(&scheme, cfg).unwrap().with_context(
             OperationContext::new().with_http_transport(HttpTransporter::new(transport)),
+        );
+
+        Self { op }
+    }
+
+    pub fn new_with_transport(
+        scheme: String,
+        cfg: HashMap<String, String>,
+        transport: std::sync::Arc<dyn PlatformHttpTransport>,
+    ) -> Self {
+        use opendal::HttpTransporter;
+
+        let adapter = FfiTransportAdapter::new(transport);
+        let op = Operator::via_iter(&scheme, cfg).unwrap().with_context(
+            OperationContext::new().with_http_transport(HttpTransporter::new(adapter)),
         );
 
         Self { op }
@@ -134,6 +149,15 @@ impl BerylliumCore {
     }
 }
 
+#[data]
+#[derive(Debug, Clone)]
+pub struct ElapsedResult {
+    pub path: String,
+    pub start: u64,
+    pub end: u64,
+    pub thread_id: String,
+}
+
 #[export]
 #[beryllium_core_derive::wrap_err_impl]
 impl BerylliumCore {
@@ -152,43 +176,37 @@ impl BerylliumCore {
         }
     }
 
-    pub fn test_asdfa(&self) -> Result<Vec<(u64, u64)>, DebugAppError> {
+    pub fn test_asdfa(&self) -> Result<Vec<ElapsedResult>, DebugAppError> {
         let base = std::time::Instant::now();
-
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?;
-
         rt.block_on(async {
             let books = self.op.list("").await?;
-
             let mut joinset = tokio::task::JoinSet::new();
-
             for job in books {
                 let newself = Self::from_op(self.op.clone());
                 let path = job.path().to_string();
-
                 joinset.spawn(async move {
                     let start = base.elapsed().as_millis() as u64;
-
-                    let result = newself.get_book_metadata(path, false, false).await;
-
+                    let thread_id = format!("{:?}", std::thread::current().id());
+                    let result = newself.get_book_metadata(path.clone(), false, false).await;
                     let end = base.elapsed().as_millis() as u64;
-
-                    (start, end, result)
+                    (path, start, end, thread_id, result)
                 });
             }
-
             let mut results = vec![];
-
             while let Some(res) = joinset.join_next().await {
-                let (start, end, res) = res?;
-
+                let (path, start, end, thread_id, res) = res?;
                 if res.is_ok() {
-                    results.push((start, end));
+                    results.push(ElapsedResult {
+                        path,
+                        start,
+                        end,
+                        thread_id,
+                    });
                 }
             }
-
             Ok(results)
         })
     }
@@ -205,5 +223,14 @@ impl BerylliumCore {
             Ok(res)
         };
         crate::transport::RuntimeFuture::new(fut).await
+    }
+
+    pub async fn test_etag(&self) -> Result<Vec<String>, DebugAppError> {
+        let books = self.op.list("").await?;
+
+        Ok(books
+            .into_iter()
+            .map(|x| format!("{} | {:?}", x.path(), x.metadata().etag()))
+            .collect::<Vec<_>>())
     }
 }
