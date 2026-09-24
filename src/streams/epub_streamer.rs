@@ -4,7 +4,7 @@ use tokio::sync::Mutex;
 use std::sync::Arc;
 
 use crate::epub;
-use crate::error::Error;
+use crate::error::EpubStreamError;
 
 use crate::streams::ObjectMeta;
 
@@ -91,7 +91,8 @@ impl EpubScanStreamer {
 }
 
 pub struct EpubStreamer {
-    books_subscription: Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), Error>>>,
+    books_subscription:
+        Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), EpubStreamError>>>,
 }
 
 impl EpubStreamer {
@@ -130,22 +131,24 @@ impl EpubStreamer {
 
                 while let Some(res) = join_set.join_next().await {
                     let Ok(res) = res else {
-                        subscription_clone.push_event(Err(Error::SemaphoreAcquire));
+                        subscription_clone.push_event(Err(EpubStreamError::TaskJoin(
+                            "join error or task panicked".to_string(),
+                        )));
                         continue;
                     };
 
-                    if let Ok(item) = res {
-                        match item.1 {
-                            Ok(val) => {
-                                subscription_clone.push_event(Ok((item.0, val)));
-                            }
-                            Err(e) => {
-                                let path = item.0.path.clone();
-                                subscription_clone.push_event(Err(Error::Epub {
-                                    path,
-                                    error_message: e.to_string(),
-                                }));
-                            }
+                    match res {
+                        Ok((meta, Ok(val))) => {
+                            subscription_clone.push_event(Ok((meta, val)));
+                        }
+                        Ok((meta, Err(e))) => {
+                            subscription_clone.push_event(Err(EpubStreamError::Process {
+                                path: meta.path,
+                                error_message: e.to_string(),
+                            }));
+                        }
+                        Err(_) => {
+                            subscription_clone.push_event(Err(EpubStreamError::SemaphoreAcquire));
                         }
                     }
                 }
@@ -159,10 +162,10 @@ impl EpubStreamer {
 
 #[export]
 impl EpubStreamer {
-    #[ffi_stream(item = Result<(ObjectMeta, epub::EpubMeta), Error>)]
+    #[ffi_stream(item = Result<(ObjectMeta, epub::EpubMeta), EpubStreamError>)]
     pub fn get_streaming(
         &self,
-    ) -> Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), Error>>> {
+    ) -> Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), EpubStreamError>>> {
         Arc::clone(&self.books_subscription)
     }
 }

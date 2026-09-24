@@ -10,20 +10,43 @@ pub enum Error {
     #[error("I/O error: {0}")]
     Io(String),
 
-    #[error("Failed to acquire semaphore permit")]
-    SemaphoreAcquire,
-
     #[error("Task execution failed (join error): {0}")]
     TaskJoin(String),
-
-    #[error("Failed to process EPUB at [{path}]: {error_message}")]
-    Epub { path: String, error_message: String },
 
     #[error("Configuration or initialization error: {0}")]
     Config(String),
 
+    #[error("Check error: {0}")]
+    Check(String),
+
     #[error("{0}")]
     Other(String),
+}
+
+#[boltffi::error]
+#[derive(thiserror::Error, Debug)]
+pub enum EpubStreamError {
+    #[error("Failed to acquire semaphore permit")]
+    SemaphoreAcquire,
+
+    #[error("Failed to process EPUB at [{path}]: {error_message}")]
+    Process { path: String, error_message: String },
+
+    #[error("Task execution failed (join error): {0}")]
+    TaskJoin(String),
+
+    #[error("Storage error: {0}")]
+    Storage(String),
+}
+
+#[boltffi::error]
+#[derive(thiserror::Error, Debug)]
+pub enum ObjectStreamError {
+    #[error("Failed to list path [{path}]: {error_message}")]
+    ListFailed { path: String, error_message: String },
+
+    #[error("Failed to read next entry while listing [{path}]: {error_message}")]
+    EntryReadFailed { path: String, error_message: String },
 }
 
 impl From<opendal::Error> for Error {

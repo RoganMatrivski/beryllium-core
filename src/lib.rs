@@ -60,6 +60,13 @@ impl BerylliumCore {
         Self { op }
     }
 
+    pub async fn check(&self) -> Result<(), Error> {
+        self.op
+            .check()
+            .await
+            .map_err(|e| Error::Check(e.to_string()))
+    }
+
     pub async fn get_books(&self) -> Result<Vec<ObjectMeta>, Error> {
         let res = self.op.list_with("").recursive(true).await?;
         Ok(res

@@ -2,10 +2,11 @@ use boltffi::*;
 
 use std::sync::Arc;
 
+use crate::error::ObjectStreamError;
 use crate::streams::ObjectMeta;
 
 pub struct ObjectStreamer {
-    books_subscription: Arc<EventSubscription<ObjectMeta>>,
+    books_subscription: Arc<EventSubscription<Result<ObjectMeta, ObjectStreamError>>>,
 }
 
 impl ObjectStreamer {
@@ -20,16 +21,34 @@ impl ObjectStreamer {
                 use futures_util::TryStreamExt;
                 let mut lister = match op.lister_with(&path).recursive(recursive).await {
                     Ok(l) => l,
-                    Err(_) => {
+                    Err(e) => {
+                        subscription_clone.push_event(Err(ObjectStreamError::ListFailed {
+                            path: path.clone(),
+                            error_message: e.to_string(),
+                        }));
                         subscription_clone.unsubscribe();
                         return;
                     }
                 };
-                while let Ok(Some(entry)) = lister.try_next().await {
-                    if entry.metadata().is_file() && entry.name().ends_with("epub") {
-                        let meta =
-                            ObjectMeta::from(entry.metadata()).with_path(entry.path().to_string());
-                        subscription_clone.push_event(meta);
+                loop {
+                    match lister.try_next().await {
+                        Ok(Some(entry)) => {
+                            if entry.metadata().is_file() && entry.name().ends_with("epub") {
+                                let meta = ObjectMeta::from(entry.metadata())
+                                    .with_path(entry.path().to_string());
+                                subscription_clone.push_event(Ok(meta));
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            subscription_clone.push_event(Err(
+                                ObjectStreamError::EntryReadFailed {
+                                    path: path.clone(),
+                                    error_message: e.to_string(),
+                                },
+                            ));
+                            break;
+                        }
                     }
                 }
                 subscription_clone.unsubscribe();
@@ -42,8 +61,8 @@ impl ObjectStreamer {
 
 #[export]
 impl ObjectStreamer {
-    #[ffi_stream(item = ObjectMeta)]
-    pub fn get_streaming(&self) -> Arc<EventSubscription<ObjectMeta>> {
+    #[ffi_stream(item = Result<ObjectMeta, ObjectStreamError>)]
+    pub fn get_streaming(&self) -> Arc<EventSubscription<Result<ObjectMeta, ObjectStreamError>>> {
         Arc::clone(&self.books_subscription)
     }
 }
