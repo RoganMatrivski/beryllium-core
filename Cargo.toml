@@ -20,7 +20,7 @@ opendal = { version = "0.58.2", default-features = false, features = [
     "services-gcs",
     "services-webdav",
 ] }
-boltffi = "0.30.1"
+boltffi = "0.32.1"
 beryllium-core-derive = { version = "0.1.0", path = "derive" }
 tokio = { version = "1.53.1", features = ["rt", "rt-multi-thread", "io-util", "signal"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots", "stream"] }

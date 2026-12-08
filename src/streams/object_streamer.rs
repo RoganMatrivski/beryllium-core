@@ -5,6 +5,7 @@ use std::sync::Arc;
 use crate::error::ObjectStreamError;
 use crate::streams::ObjectMeta;
 
+#[export]
 pub struct ObjectStreamer {
     books_subscription: Arc<EventSubscription<Result<ObjectMeta, ObjectStreamError>>>,
 }

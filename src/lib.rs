@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use crate::error::Error;
 
+boltffi::scaffolding!();
+
 use crate::{
     debug_err::DebugAppError,
     streams::{ObjectMeta, ObjectStreamer, epub_streamer::EpubScanStreamer},
@@ -16,6 +18,7 @@ pub mod error;
 pub mod streams;
 pub mod transport;
 
+#[export]
 pub struct BerylliumCore {
     op: opendal::Operator,
 }

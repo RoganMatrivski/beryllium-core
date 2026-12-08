@@ -194,8 +194,8 @@ impl From<boltffi::UnexpectedFfiCallbackError> for FfiHttpError {
 
 /// A callback trait that allows target platforms (e.g. Swift URLSession, Kotlin OkHttp)
 /// to provide their own HTTP transport implementation across the FFI boundary.
-#[async_trait]
 #[boltffi::export]
+#[async_trait]
 pub trait PlatformHttpTransport: Send + Sync {
     async fn fetch(&self, req: FfiHttpRequest) -> Result<FfiHttpResponse, FfiHttpError>;
 }

@@ -8,6 +8,7 @@ use crate::error::EpubStreamError;
 
 use crate::streams::ObjectMeta;
 
+#[export]
 pub struct EpubScanStreamer {
     scan_count_subscription: Arc<EventSubscription<usize>>,
     objects: Arc<Mutex<Vec<ObjectMeta>>>,
@@ -90,6 +91,7 @@ impl EpubScanStreamer {
     }
 }
 
+#[export]
 pub struct EpubStreamer {
     books_subscription:
         Arc<EventSubscription<Result<(ObjectMeta, epub::EpubMeta), EpubStreamError>>>,
