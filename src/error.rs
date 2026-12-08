@@ -51,7 +51,12 @@ pub enum ObjectStreamError {
 
 impl From<opendal::Error> for Error {
     fn from(e: opendal::Error) -> Self {
-        Error::Opendal(e.to_string())
+        // Callers need "missing" apart from real failures (e.g. no sync file yet).
+        if e.kind() == opendal::ErrorKind::NotFound {
+            Error::NotFound { path: e.to_string() }
+        } else {
+            Error::Opendal(e.to_string())
+        }
     }
 }
 

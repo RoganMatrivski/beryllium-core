@@ -88,6 +88,21 @@ impl BerylliumCore {
             .await?)
     }
 
+    /** Every file under [path], not only EPUBs. */
+    pub async fn list(&self, path: String, recursive: bool) -> Result<Vec<ObjectMeta>, Error> {
+        let res = self.op.list_with(&path).recursive(recursive).await?;
+        Ok(res
+            .into_iter()
+            .filter(|e| e.metadata().is_file())
+            .map(|x| ObjectMeta::from(x.metadata()).with_path(x.path().to_string()))
+            .collect::<Vec<_>>())
+    }
+
+    pub async fn write(&self, path: String, data: Vec<u8>) -> Result<(), Error> {
+        self.op.write(&path, data).await?;
+        Ok(())
+    }
+
     pub async fn get_book(&self, path: String) -> Result<Vec<u8>, Error> {
         Ok(self.op.read(&path).await?.to_vec())
     }
