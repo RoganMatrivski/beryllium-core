@@ -82,8 +82,8 @@ impl BerylliumCore {
             .map_err(|e| Error::Check(e.to_string()))
     }
 
-    pub async fn get_books(&self) -> Result<Vec<ObjectMeta>, Error> {
-        let res = self.op.list_with("").recursive(true).await?;
+    pub async fn get_books(&self, path: String, recursive: bool) -> Result<Vec<ObjectMeta>, Error> {
+        let res = self.op.list_with(&path).recursive(recursive).await?;
         Ok(res
             .into_iter()
             .filter(|e| e.metadata().is_file() && e.name().ends_with("epub"))
