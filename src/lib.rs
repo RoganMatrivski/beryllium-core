@@ -31,32 +31,34 @@ impl BerylliumCore {
 
 #[export]
 impl BerylliumCore {
-    pub fn new(scheme: String, cfg: HashMap<String, String>) -> Self {
+    pub fn new(scheme: String, cfg: HashMap<String, String>) -> Result<Self, Error> {
         ReqwestTransport::install_default();
 
         use opendal::HttpTransporter;
 
         let transport = ReqwestTransport::new();
-        let op = Operator::via_iter(&scheme, cfg).unwrap().with_context(
+        let op = Operator::via_iter(&scheme, cfg)
+            .map_err(|e| Error::Config(e.to_string()))?.with_context(
             OperationContext::new().with_http_transport(HttpTransporter::new(transport)),
         );
 
-        Self { op }
+        Ok(Self { op })
     }
 
     pub fn new_with_transport(
         scheme: String,
         cfg: HashMap<String, String>,
         transport: std::sync::Arc<dyn PlatformHttpTransport>,
-    ) -> Self {
+    ) -> Result<Self, Error> {
         use opendal::HttpTransporter;
 
         let adapter = FfiTransportAdapter::new(transport);
-        let op = Operator::via_iter(&scheme, cfg).unwrap().with_context(
+        let op = Operator::via_iter(&scheme, cfg)
+            .map_err(|e| Error::Config(e.to_string()))?.with_context(
             OperationContext::new().with_http_transport(HttpTransporter::new(adapter)),
         );
 
-        Self { op }
+        Ok(Self { op })
     }
 
     pub async fn check(&self) -> Result<(), Error> {

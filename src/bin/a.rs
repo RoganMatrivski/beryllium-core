@@ -15,7 +15,7 @@ pub async fn _main() -> eyre::Result<()> {
             ("bucket_id".to_string(), env("BUCKET_ID")?),
             ("root".to_string(), "lightnovels/".into()),
         ]),
-    );
+    )?;
 
     core.check().await?;
 
