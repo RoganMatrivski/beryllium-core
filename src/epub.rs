@@ -150,18 +150,23 @@ impl EpubReader {
     }
 
     pub async fn read_epub_metadata(&self, path: &str) -> eyre::Result<EpubMeta> {
-        self.read_epub_metadata_with_options(path, true, true).await
+        self.read_epub_metadata_with_options(path, true, true, None).await
     }
 
+    /// `size`: the file size if the caller already knows it (e.g. from a listing),
+    /// saving a `stat` round trip. `None` or 0 (some listings omit sizes) falls back to `stat`.
     pub async fn read_epub_metadata_with_options(
         &self,
         path: &str,
         include_cover: bool,
         include_toc: bool,
+        size: Option<u64>,
     ) -> eyre::Result<EpubMeta> {
         let op = self.op.clone();
-        let meta = op.stat(path).await?;
-        let size = meta.content_length();
+        let size = match size.filter(|s| *s > 0) {
+            Some(s) => s,
+            None => op.stat(path).await?.content_length(),
+        };
 
         let cursor = OpendalCursor {
             op,

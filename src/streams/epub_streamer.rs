@@ -124,7 +124,7 @@ impl EpubStreamer {
                         let _permit = sem_clone.acquire().await?;
 
                         let bookmeta = epub::EpubReader::new(op_clone)
-                            .read_epub_metadata_with_options(&meta.path, include_cover, include_toc)
+                            .read_epub_metadata_with_options(&meta.path, include_cover, include_toc, Some(meta.size))
                             .await;
 
                         eyre::Ok((meta, bookmeta))

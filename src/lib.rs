@@ -81,9 +81,10 @@ impl BerylliumCore {
         path: String,
         include_cover: bool,
         include_toc: bool,
+        size: Option<u64>,
     ) -> Result<epub::EpubMeta, Error> {
         Ok(epub::EpubReader::new(self.op.clone())
-            .read_epub_metadata_with_options(&path, include_cover, include_toc)
+            .read_epub_metadata_with_options(&path, include_cover, include_toc, size)
             .await?)
     }
 
