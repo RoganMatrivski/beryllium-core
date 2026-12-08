@@ -19,7 +19,8 @@ pub async fn _main() -> eyre::Result<()> {
 
     core.check().await?;
 
-    dbg!(core.test_etag().await.unwrap());
+    let books = core.get_books("".into(), false).await?;
+    println!("{} epubs at root", books.len());
 
     Ok(())
 }

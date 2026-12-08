@@ -7,7 +7,6 @@ use crate::error::Error;
 boltffi::scaffolding!();
 
 use crate::{
-    debug_err::DebugAppError,
     streams::{ObjectMeta, ObjectStreamer, epub_streamer::EpubScanStreamer},
     transport::{FfiTransportAdapter, PlatformHttpTransport, ReqwestTransport},
 };
@@ -132,90 +131,5 @@ impl BerylliumCore {
         include_toc: bool,
     ) -> EpubScanStreamer {
         EpubScanStreamer::new(self.op.clone(), path, recursive, include_cover, include_toc)
-    }
-}
-
-#[data]
-#[derive(Debug, Clone)]
-pub struct ElapsedResult {
-    pub path: String,
-    pub start: u64,
-    pub end: u64,
-    pub thread_id: String,
-}
-
-#[export]
-#[beryllium_core_derive::wrap_err_impl]
-impl BerylliumCore {
-    pub async fn test(&self) -> Vec<String> {
-        match self.op.list("").await {
-            Ok(entries) => {
-                let names: Vec<String> =
-                    entries.into_iter().map(|x| x.name().to_string()).collect();
-                if names.is_empty() {
-                    vec!["<empty list, no error>".to_string()]
-                } else {
-                    names
-                }
-            }
-            Err(e) => vec![format!("ERROR: {e}")],
-        }
-    }
-
-    pub fn test_asdfa(&self) -> Result<Vec<ElapsedResult>, DebugAppError> {
-        let base = std::time::Instant::now();
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()?;
-        rt.block_on(async {
-            let books = self.op.list("").await?;
-            let mut joinset = tokio::task::JoinSet::new();
-            for job in books {
-                let newself = Self::from_op(self.op.clone());
-                let path = job.path().to_string();
-                joinset.spawn(async move {
-                    let start = base.elapsed().as_millis() as u64;
-                    let thread_id = format!("{:?}", std::thread::current().id());
-                    let result = newself.get_book_metadata(path.clone(), false, false).await;
-                    let end = base.elapsed().as_millis() as u64;
-                    (path, start, end, thread_id, result)
-                });
-            }
-            let mut results = vec![];
-            while let Some(res) = joinset.join_next().await {
-                let (path, start, end, thread_id, res) = res?;
-                if res.is_ok() {
-                    results.push(ElapsedResult {
-                        path,
-                        start,
-                        end,
-                        thread_id,
-                    });
-                }
-            }
-            Ok(results)
-        })
-    }
-
-    pub async fn test_reqwest(&self) -> Result<String, DebugAppError> {
-        let fut = async {
-            let client = reqwest::Client::new();
-            let res = client
-                .get("https://httpbin.org/get")
-                .send()
-                .await?
-                .text()
-                .await?;
-            Ok(res)
-        };
-        crate::transport::RuntimeFuture::new(fut).await
-    }
-
-    pub async fn test_etag(&self) -> Result<u64, DebugAppError> {
-        Ok(streams::object_meta::fingerprint(self.stat(
-            "Reborn as a Space Mercenary_ I Woke Up Piloting the Strongest Starship! Vol. 12.epub"
-                .into(),
-        )
-        .await.unwrap()))
     }
 }
