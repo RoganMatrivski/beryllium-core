@@ -4,7 +4,18 @@ pub async fn _main() -> eyre::Result<()> {
     // Install ReqwestTransport globally for any OpenDAL operator created
     ReqwestTransport::install_default();
 
-    let core = BerylliumCore::new_test();
+    // Creds come from the environment (see .env), never from source.
+    let env = |k: &str| std::env::var(k).map_err(|_| eyre::eyre!("missing env var {k}"));
+    let core = BerylliumCore::new(
+        "b2".into(),
+        std::collections::HashMap::from([
+            ("application_key_id".to_string(), env("B2_APPLICATION_ID")?),
+            ("application_key".to_string(), env("B2_APPLICATION_KEY")?),
+            ("bucket".to_string(), env("BUCKET_NAME")?),
+            ("bucket_id".to_string(), env("BUCKET_ID")?),
+            ("root".to_string(), "lightnovels/".into()),
+        ]),
+    );
 
     core.check().await?;
 

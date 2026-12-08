@@ -28,25 +28,6 @@ impl BerylliumCore {
 
 #[export]
 impl BerylliumCore {
-    pub fn new_test() -> Self {
-        Self::new(
-            "b2".into(),
-            HashMap::from([
-                (
-                    "application_key_id".to_string(),
-                    "XXXXXXXXXXXXXXXXXXXXXXXXX".into(),
-                ),
-                (
-                    "application_key".to_string(),
-                    "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX".into(),
-                ),
-                ("bucket".to_string(), "RGMT-Books".into()),
-                ("bucket_id".to_string(), "XXXXXXXXXXXXXXXXXXXXXXXX".into()),
-                ("root".to_string(), "lightnovels/".into()), // testbooks/
-            ]),
-        )
-    }
-
     pub fn new(scheme: String, cfg: HashMap<String, String>) -> Self {
         ReqwestTransport::install_default();
 
