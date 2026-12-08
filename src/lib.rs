@@ -225,12 +225,11 @@ impl BerylliumCore {
         crate::transport::RuntimeFuture::new(fut).await
     }
 
-    pub async fn test_etag(&self) -> Result<Vec<String>, DebugAppError> {
-        let books = self.op.list("").await?;
-
-        Ok(books
-            .into_iter()
-            .map(|x| format!("{} | {:?}", x.path(), x.metadata().etag()))
-            .collect::<Vec<_>>())
+    pub async fn test_etag(&self) -> Result<u64, DebugAppError> {
+        Ok(streams::object_meta::fingerprint(self.stat(
+            "Reborn as a Space Mercenary_ I Woke Up Piloting the Strongest Starship! Vol. 12.epub"
+                .into(),
+        )
+        .await.unwrap()))
     }
 }
