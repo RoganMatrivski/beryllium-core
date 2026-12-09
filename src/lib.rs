@@ -8,8 +8,10 @@ boltffi::scaffolding!();
 
 use crate::{
     streams::{ObjectMeta, ObjectStreamer, epub_streamer::EpubScanStreamer},
-    transport::{FfiTransportAdapter, PlatformHttpTransport, ReqwestTransport},
+    transport::{FfiTransportAdapter, PlatformHttpTransport},
 };
+#[cfg(feature = "reqwest")]
+use crate::transport::ReqwestTransport;
 
 pub mod debug_err;
 pub mod epub;
@@ -31,15 +33,19 @@ impl BerylliumCore {
 #[export]
 impl BerylliumCore {
     pub fn new(scheme: String, cfg: HashMap<String, String>) -> Result<Self, Error> {
-        ReqwestTransport::install_default();
+        let op = Operator::via_iter(&scheme, cfg).map_err(|e| Error::Config(e.to_string()))?;
 
-        use opendal::HttpTransporter;
-
-        let transport = ReqwestTransport::new();
-        let op = Operator::via_iter(&scheme, cfg)
-            .map_err(|e| Error::Config(e.to_string()))?.with_context(
-            OperationContext::new().with_http_transport(HttpTransporter::new(transport)),
-        );
+        // Without reqwest (Android packs) there's no built-in HTTP client: HTTP-backed
+        // operations fail with OpenDAL's own error, so platforms use `new_with_transport`.
+        #[cfg(feature = "reqwest")]
+        let op = {
+            use opendal::HttpTransporter;
+            ReqwestTransport::install_default();
+            op.with_context(
+                OperationContext::new()
+                    .with_http_transport(HttpTransporter::new(ReqwestTransport::new())),
+            )
+        };
 
         Ok(Self { op })
     }

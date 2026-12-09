@@ -1,16 +1,20 @@
 use std::collections::HashMap;
 use std::fmt::{Debug, Formatter};
 use std::future::Future;
+#[cfg(feature = "reqwest")]
 use std::mem;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
+#[cfg(feature = "reqwest")]
 use futures_util::StreamExt;
 use http::{Request, Response};
+#[cfg(feature = "reqwest")]
 use opendal::raw::{parse_content_encoding, parse_content_length};
 use opendal::{Buffer, Error, ErrorKind, HttpBody, HttpTransport, HttpTransporter};
+#[cfg(feature = "reqwest")]
 use reqwest::Client;
 use tokio::runtime::Runtime;
 
@@ -49,109 +53,116 @@ impl<F: Future> Future for RuntimeFuture<F> {
     }
 }
 
-/// An asynchronous HTTP transport for OpenDAL using `reqwest::Client`.
-#[derive(Clone)]
-pub struct ReqwestTransport {
-    client: Client,
-}
+#[cfg(feature = "reqwest")]
+mod reqwest_transport {
+    use super::*;
 
-impl Debug for ReqwestTransport {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReqwestTransport").finish()
-    }
-}
-
-impl Default for ReqwestTransport {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ReqwestTransport {
-    /// Create a new `ReqwestTransport` with a default `reqwest::Client`.
-    pub fn new() -> Self {
-        let _guard = get_tokio_runtime().enter();
-        let client = Client::builder().build().expect("build reqwest client");
-        Self { client }
+    /// An asynchronous HTTP transport for OpenDAL using `reqwest::Client`.
+    #[derive(Clone)]
+    pub struct ReqwestTransport {
+        client: Client,
     }
 
-    /// Create a `ReqwestTransport` from an existing `reqwest::Client`.
-    pub fn from_client(client: Client) -> Self {
-        Self { client }
+    impl Debug for ReqwestTransport {
+        fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("ReqwestTransport").finish()
+        }
     }
 
-    /// Install this transport as the process-wide default HTTP transport for OpenDAL.
-    pub fn install_default() {
-        HttpTransporter::install_default(Self::new());
+    impl Default for ReqwestTransport {
+        fn default() -> Self {
+            Self::new()
+        }
     }
-}
 
-impl HttpTransport for ReqwestTransport {
-    fn fetch(
-        &self,
-        req: Request<Buffer>,
-    ) -> impl Future<Output = opendal::Result<Response<HttpBody>>> + Send {
-        let client = self.client.clone();
-        RuntimeFuture::new(async move {
-            let uri = req.uri().clone();
-            let is_head = req.method() == http::Method::HEAD;
-            let (parts, body) = req.into_parts();
+    impl ReqwestTransport {
+        /// Create a new `ReqwestTransport` with a default `reqwest::Client`.
+        pub fn new() -> Self {
+            let _guard = get_tokio_runtime().enter();
+            let client = Client::builder().build().expect("build reqwest client");
+            Self { client }
+        }
 
-            let mut reqwest_builder = client
-                .request(parts.method, parts.uri.to_string())
-                .version(parts.version)
-                .headers(parts.headers);
+        /// Create a `ReqwestTransport` from an existing `reqwest::Client`.
+        pub fn from_client(client: Client) -> Self {
+            Self { client }
+        }
 
-            if !body.is_empty() {
-                reqwest_builder = reqwest_builder.body(body.to_vec());
-            }
+        /// Install this transport as the process-wide default HTTP transport for OpenDAL.
+        pub fn install_default() {
+            HttpTransporter::install_default(Self::new());
+        }
+    }
 
-            let reqwest_req = reqwest_builder.build().map_err(|err| {
-                Error::new(ErrorKind::Unexpected, "build reqwest request")
-                    .with_operation("reqwest::fetch")
-                    .with_context("url", uri.to_string())
-                    .set_source(err)
-            })?;
+    impl HttpTransport for ReqwestTransport {
+        fn fetch(
+            &self,
+            req: Request<Buffer>,
+        ) -> impl Future<Output = opendal::Result<Response<HttpBody>>> + Send {
+            let client = self.client.clone();
+            RuntimeFuture::new(async move {
+                let uri = req.uri().clone();
+                let is_head = req.method() == http::Method::HEAD;
+                let (parts, body) = req.into_parts();
 
-            let resp = client.execute(reqwest_req).await.map_err(|err| {
-                Error::new(ErrorKind::Unexpected, "send http request via reqwest")
-                    .with_operation("reqwest::send")
-                    .with_context("url", uri.to_string())
-                    .set_source(err)
-            })?;
+                let mut reqwest_builder = client
+                    .request(parts.method, parts.uri.to_string())
+                    .version(parts.version)
+                    .headers(parts.headers);
 
-            let status = resp.status();
-            let version = resp.version();
-            let mut headers = resp.headers().clone();
+                if !body.is_empty() {
+                    reqwest_builder = reqwest_builder.body(body.to_vec());
+                }
 
-            let content_length = if is_head || parse_content_encoding(&headers)?.is_some() {
-                None
-            } else {
-                parse_content_length(&headers)?
-            };
-
-            let stream = resp.bytes_stream().map(|res| {
-                res.map(Buffer::from).map_err(|err| {
-                    Error::new(ErrorKind::Unexpected, "read response body from reqwest")
-                        .with_operation("reqwest::read")
+                let reqwest_req = reqwest_builder.build().map_err(|err| {
+                    Error::new(ErrorKind::Unexpected, "build reqwest request")
+                        .with_operation("reqwest::fetch")
+                        .with_context("url", uri.to_string())
                         .set_source(err)
-                })
-            });
+                })?;
 
-            let bs = HttpBody::new(stream, content_length);
+                let resp = client.execute(reqwest_req).await.map_err(|err| {
+                    Error::new(ErrorKind::Unexpected, "send http request via reqwest")
+                        .with_operation("reqwest::send")
+                        .with_context("url", uri.to_string())
+                        .set_source(err)
+                })?;
 
-            let mut hr = Response::builder()
-                .status(status)
-                .version(version)
-                .extension(uri);
+                let status = resp.status();
+                let version = resp.version();
+                let mut headers = resp.headers().clone();
 
-            mem::swap(hr.headers_mut().unwrap(), &mut headers);
+                let content_length = if is_head || parse_content_encoding(&headers)?.is_some() {
+                    None
+                } else {
+                    parse_content_length(&headers)?
+                };
 
-            let resp = hr.body(bs).expect("response must build succeed");
-            Ok(resp)
-        })
+                let stream = resp.bytes_stream().map(|res| {
+                    res.map(Buffer::from).map_err(|err| {
+                        Error::new(ErrorKind::Unexpected, "read response body from reqwest")
+                            .with_operation("reqwest::read")
+                            .set_source(err)
+                    })
+                });
+
+                let bs = HttpBody::new(stream, content_length);
+
+                let mut hr = Response::builder()
+                    .status(status)
+                    .version(version)
+                    .extension(uri);
+
+                mem::swap(hr.headers_mut().unwrap(), &mut headers);
+
+                let resp = hr.body(bs).expect("response must build succeed");
+                Ok(resp)
+            })
+        }
     }
 }
+#[cfg(feature = "reqwest")]
+pub use reqwest_transport::ReqwestTransport;
 
 /// An HTTP request representation passed across the FFI boundary to a platform-provided HTTP transport.
 #[boltffi::data]
