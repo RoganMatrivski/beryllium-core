@@ -28,3 +28,12 @@ async fn missing_file_is_not_found() {
         other => panic!("expected NotFound, got {other:?}"),
     }
 }
+
+#[tokio::test]
+async fn read_range_returns_slice() {
+    let core = core();
+    core.write("f.bin".into(), b"0123456789".to_vec()).await.expect("write");
+    assert_eq!(core.read_range("f.bin".into(), 2, 3).await.expect("range"), b"234");
+    // OpenDAL rejects ranges past the end, so callers clamp `len` to the size.
+    assert_eq!(core.read_range("f.bin".into(), 8, 2).await.expect("tail"), b"89");
+}

@@ -113,6 +113,11 @@ impl BerylliumCore {
         Ok(self.op.read(&path).await?.to_vec())
     }
 
+    /// Up to `len` bytes from `offset`, so callers can download a large file in bounded pieces.
+    pub async fn read_range(&self, path: String, offset: u64, len: u64) -> Result<Vec<u8>, Error> {
+        Ok(self.op.read_with(&path).range(offset..offset + len).await?.to_vec())
+    }
+
     pub async fn get_presigned_read(&self, path: String, ttl_secs: u64) -> Result<String, Error> {
         Ok(self
             .op
